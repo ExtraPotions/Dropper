@@ -1,3 +1,8 @@
+## 4.3.1 — 2026-12-01
+
+- Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.
+- Built on Core 3.19.1.
+
 ## 4.3.0 — 2026-12-01
 
 - Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.
