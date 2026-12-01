@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.0
+// @version      4.3.1
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.","Stay on This Stream shows clearly when it is on, and update cards stay open while you use them.","Larger switches on touch screens; built on Core 3.19.0."]
+// Dropper notes: ["Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.","Built on Core 3.19.1."]
 
 
 // Dropper Manager Metadata
@@ -628,13 +628,16 @@ const ExtraPotionsDiagnostics = (() => {
   const entries = [], hooks = [], registrations = new Map();
   const startedAt = new Date().toISOString();
   let omitted = 0, recording = false, active = true;
-  const redact = value => String(value)
+  // Cut before matching: a page can log any amount of text, and every pattern below runs on it.
+  const redact = value => String(value).slice(0, 4000)
     .replace(/https?:\/\/[^\s"<>]+/gi, '[url]')
-    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
+    .replace(/[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.[a-z]{2,24}/gi, '[email]')
     .replace(/\b(Bearer|OAuth)\s+\S+/gi, '$1 [redacted]')
     .replace(/\b(token|password|secret|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
     .replace(/\b\d{3}-\d{7}-\d{7}\b/g, '[order-id]')
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[opaque-id]')
+    // Twitch's sign-in token (30 lowercase letters and digits) and 32-digit hex device IDs.
+    .replace(/\b(?:[a-z0-9]{30}|[a-f0-9]{32})\b/g, '[opaque-id]')
     .slice(0, 2000);
   // Error messages quote the selectors, JSON and paths they failed on. For messages only (not every report string,
   // and not stacks below their first line): quoted text goes unless it is one identifier such as a property name,
@@ -2667,7 +2670,7 @@ const ExpLauncherFlyout = (() => {
 // exp-core owns shared UI, launcher, diagnostics, update, and coordination behavior.
 const ExtraPotionsCore = (() => {
   'use strict';
-  const version = '3.19.0';
+  const version = '3.19.1';
   const sourceVersion = version; // Backward-compatible alias for Core's own foundation version.
   const SUPPORT_URL = 'https://ko-fi.com/expdare';
   const protocol = 'exp-core-coordination-v1';
@@ -11910,7 +11913,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.0': ["Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.","Stay on This Stream shows clearly when it is on, and update cards stay open while you use them.","Larger switches on touch screens; built on Core 3.19.0."],
+    '4.3.1': ["Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.","Built on Core 3.19.1."],
+    '4.3.0': [],
     '4.2.6': [],
     '4.2.5': [],
     '4.2.4': [],
@@ -14651,7 +14655,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.0';
+  const APP_VERSION = '4.3.1';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
