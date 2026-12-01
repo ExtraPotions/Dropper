@@ -6,9 +6,7 @@
 !/.gitattributes
 !/.gitignore
 !/CHANGELOG.md
-!/LICENSE-ASSETS.md
-!/LICENSE-CODE.md
-!/NOTICE.md
+!/LICENSE
 !/README.md
 !/assets/dropper-launcher.svg
 !/dropper.user.js
