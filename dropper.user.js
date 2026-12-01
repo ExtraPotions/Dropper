@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.2.5
+// @version      4.2.6
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -13,7 +13,7 @@
 // @tag          Drops
 // @tag          Rewards
 // @author       expDARE
-// @license      PolyForm-Noncommercial-1.0.0
+// @license      MIT
 // @match        https://www.twitch.tv/*
 // @match        https://player.twitch.tv/*
 // @match        https://embed.twitch.tv/*
@@ -35,6 +35,19 @@
 // Description: Track Twitch-credited progress, collect free earned rewards, and manage campaigns while respecting your playback and stream choices.
 // Tags: Twitch, Drops, Rewards
 
+// Copyright (c) 2026 expDARE
+// MIT License. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+// associated documentation files (the "Software"), to deal in the Software without restriction, including without
+// limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+// Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+// the Software.
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+// THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 
 (function twitchDropsHelper() {
   "use strict";
@@ -43,6 +56,18 @@
   if (window.top !== window.self) return;
 
   // BEGIN EXP CORE
+// Copyright (c) 2026 expDARE
+// MIT License. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+// associated documentation files (the "Software"), to deal in the Software without restriction, including without
+// limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+// Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+// the Software.
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+// THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+// TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 // Native exp-core foundation. Shared UI primitives are owned and maintained here.
 const CoreFoundation = (() => {
 const THEME_MODES = Object.freeze(['light', 'dark', 'system']);
@@ -2525,7 +2550,7 @@ const ExpLauncherFlyout = (() => {
 // exp-core owns shared UI, launcher, diagnostics, update, and coordination behavior.
 const ExtraPotionsCore = (() => {
   'use strict';
-  const version = '3.18.3';
+  const version = '3.18.4';
   const sourceVersion = version; // Backward-compatible alias for Core's own foundation version.
   const SUPPORT_URL = 'https://ko-fi.com/expdare';
   const protocol = 'exp-core-coordination-v1';
@@ -5353,6 +5378,8 @@ const ExtraPotionsCore = (() => {
   const CLAIM_HISTORY_LIMIT = 100;
 
   const SETTING_DEFAULTS = Object.freeze({
+    // Enable Dropper (user, 2026-11-30): off works like the suite's site pause; tracking and the menu stay.
+    enabled: true,
     claimBonus: true,
     keepTabActive: true,
     claimDrops: true,
@@ -7728,6 +7755,8 @@ const ExtraPotionsCore = (() => {
       let session = read();
       const at = now();
       if (!url || !TRUSTED_TWITCH.test(url) || page.locationKey() === locationKeyOf(url)) return false;
+      // A paused site (Enable Dropper off, or the suite's site pause) holds manual moves too.
+      if (sitePaused()) return false;
       if (!manual && (!inCharge() || holdReason(reason))) return false;
       if (inFlight(session, at)) return false;
       const events = (session.guard?.events || []).filter(time => time > at - CONTROLLER_TIMING.guardWindow);
@@ -8276,6 +8305,7 @@ const ExtraPotionsCore = (() => {
 
     // Skip streamer: the current stream joins the temporary rotation and discovery runs now (a viewer action).
     function skipStream() {
+      if (sitePaused()) return false;
       const session = read();
       if (!session.target) return false;
       go(CONTROLLER_STATES.FIND, { failed: failedWith(session, login() || session.stream), stream: '', evidence: null, waitReason: '', deadlineAt: 0 }, 'Skip streamer');
@@ -9165,7 +9195,7 @@ const ExtraPotionsCore = (() => {
     }
 
     async function syncScreenWakeLock() {
-      const shouldHold = Boolean(settings.keepTabActive && !document.hidden && watchingLogin() && streamVideoIsPlaying() && !viewingIntent.snapshot().paused);
+      const shouldHold = Boolean(!sitePaused() && settings.keepTabActive && !document.hidden && watchingLogin() && streamVideoIsPlaying() && !viewingIntent.snapshot().paused);
       if (!shouldHold) {
         const lock = screenWakeLock; screenWakeLock = null;
         try { await lock?.release(); } catch (_) {}
@@ -9175,7 +9205,7 @@ const ExtraPotionsCore = (() => {
       wakeLockPending = true;
       try {
         const lock = await navigator.wakeLock.request('screen');
-        if (settings.keepTabActive && !document.hidden && streamVideoIsPlaying() && !viewingIntent.snapshot().paused) {
+        if (!sitePaused() && settings.keepTabActive && !document.hidden && streamVideoIsPlaying() && !viewingIntent.snapshot().paused) {
           screenWakeLock = lock;
           lock.addEventListener('release', () => { if (screenWakeLock === lock) screenWakeLock = null; }, { once: true });
         } else await lock.release();
@@ -9800,7 +9830,7 @@ const ExtraPotionsCore = (() => {
       reveal = { ...reveal, tries: 0 };
       logActivity('navigation', 'Moved inside the open page while the window is hidden', { to: target.pathname });
       setTimeout(() => {
-        if (document.title !== title || locationKey() !== `${target.origin}${target.pathname}${target.search}`) return;
+        if (sitePaused() || document.title !== title || locationKey() !== `${target.origin}${target.pathname}${target.search}`) return;
         logActivity('navigation', 'Twitch did not follow the move; loading the page', { to: target.pathname });
         assign(url);
       }, ROUTE_FOLLOW_MS);
@@ -9815,13 +9845,13 @@ const ExtraPotionsCore = (() => {
     function boot() {
       for (const type of ['blur', 'focus', 'pageshow']) window.addEventListener(type, () => browserAttentionSnapshot(), { passive: true });
       document.addEventListener('visibilitychange', () => browserAttentionSnapshot());
-      subscriptionPromoStyle();
-      setTimeout(() => { if (settings.hideTwitchSubscriptionPromos) suppressTwitchSubscriptionPromos(); }, PROMO_STARTUP_SCAN_DELAY_MS);
+      if (!sitePaused()) subscriptionPromoStyle();
+      setTimeout(() => { if (!sitePaused() && settings.hideTwitchSubscriptionPromos) suppressTwitchSubscriptionPromos(); }, PROMO_STARTUP_SCAN_DELAY_MS);
     }
     // One heartbeat of page work, in 3.x's order.
     function heartbeat(now = Date.now()) {
       currentSettings = readSettings();
-      if (sitePaused()) return;
+      if (sitePaused()) { void syncScreenWakeLock(); return; }
       syncViewingContext();
       restoreChannelPlayer();
       contentWarningMemory.process();
@@ -11680,6 +11710,7 @@ const ExtraPotionsCore = (() => {
   const UPDATE_RELOAD_PENDING_TTL_MS = 2 * 60 * 1000;
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   const RELEASE_NOTES = {
+    '4.2.6': ["Enable Dropper at the top of Settings pauses Dropper on Twitch and turns it back on.", "Long channel and category names on the progress card end in an ellipsis instead of being cut off.", "Licensed under the MIT License; built on Core 3.18.4."],
     '4.2.5': ["The Twitch theme uses charcoal with Dropper's purple instead of Slate Blue.", "Built on Core 3.18.3."],
     '4.2.4': ["Stream switching continues to the next eligible stream when the current one goes offline or raids another channel.", "Channels you open or follow yourself stay protected from switching."],
     '4.2.3': ["Campaigns whose watch-time Drops are all earned no longer stay in the campaign list.", "Removed hovertips that only repeated a setting's label.", "Built on Core 3.18.2."],
@@ -12515,6 +12546,8 @@ const ExtraPotionsCore = (() => {
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .stream-info{padding:0!important}
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .progress-copy{grid-template-columns:10px auto minmax(0,1fr) auto 46px!important;grid-template-areas:". channel game percent ." "bar bar bar bar bar" "name name name name name" "status status status ago ago"!important;gap:0!important}
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) :is(#tdh-stream-channel,#tdh-stream-game,#tdh-drop-percent){pointer-events:none!important;align-self:center!important;min-height:38px!important;display:flex!important;align-items:center!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font:600 13px/1.3 "Segoe UI",sans-serif!important}
+        /* Block boxes, so a long channel or category ends in an ellipsis instead of being cut mid-word. */
+        .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) :is(#tdh-stream-channel,#tdh-stream-game,#tdh-drop-percent){display:block!important;line-height:38px!important}
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) #tdh-stream-channel{grid-area:channel!important;color:var(--theme-text)!important}
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .stream-game{grid-area:game!important;min-width:0!important;padding-left:5px!important;color:var(--theme-muted)!important;font-weight:400!important}
         .cluster #tdh-drop-card[data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .stream-game::before{content:"· ";white-space:pre}
@@ -12552,7 +12585,7 @@ const ExtraPotionsCore = (() => {
         .cluster #tdh-drop-card[data-cabinet] .card-head-actions{display:flex!important;position:absolute!important;top:0!important;right:6px!important;height:41px!important;align-items:center!important;gap:2px!important;z-index:6!important}
         .cluster #tdh-drop-card[data-cabinet] .card-head-actions .header-actions{display:flex!important;align-items:center!important;gap:2px!important}
         .cluster #tdh-drop-card[data-cabinet] .strip-toggle::after{display:none!important}
-        .cluster #tdh-drop-card[data-cabinet][data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .progress-copy{grid-template-columns:10px auto minmax(0,1fr) auto 128px!important}
+        .cluster #tdh-drop-card[data-cabinet][data-presentation="compact-card"][data-progress-placement="outside"]:not([data-collapsed="true"]) .progress-copy{grid-template-columns:10px minmax(0,max-content) minmax(56px,1fr) auto 92px!important}
         .cluster #tdh-drop-card[data-cabinet="below"]{border-bottom-left-radius:0!important;border-bottom-right-radius:0!important;box-shadow:none!important}
         .cluster #tdh-drop-card[data-cabinet="above"]{border-top-left-radius:0!important;border-top-right-radius:0!important;box-shadow:none!important}
         .cluster #tdh-tools-dock[data-cabinet][data-cabinet] :is(.menu-head,.header-divider)[class]{display:none!important}
@@ -12669,6 +12702,7 @@ const ExtraPotionsCore = (() => {
               </details>
             </div></section>
             <section class="fl-tool-panel"><div class="fl-tool-header" data-panel="tdh-streams-body"><span class="fl-tool-title">Streams</span><button class="fl-tool-chevron" type="button" aria-expanded="false">▸</button></div><div class="fl-tool-body fl-tool-hidden" id="tdh-streams-body">
+              ${switchHtml("tdh-enabled", "Enable Dropper", "", settings.enabled !== false)}
               <div class="stream-subsection-label">Current Stream</div>
               <div class="campaign-manager-note" id="tdh-viewing-status" role="status"></div>
               <div class="earning-confidence" id="tdh-earning-confidence" data-tone="muted" role="status">
@@ -12911,6 +12945,7 @@ const ExtraPotionsCore = (() => {
       const lookBody=shadow.getElementById('tdh-progress-body');
       const lookSection=section(lookBody);
       lookSection.querySelector('.fl-tool-title').textContent='Look';
+      const enabled=advanced.querySelector('#tdh-enabled')?.closest('.fl-switch');
       const claim=shadow.getElementById('tdh-claim-drops')?.closest('.fl-switch');
       const claimLabel=claim?.querySelector('.fl-switch-text');if(claimLabel)claimLabel.textContent='Claim Completed Drops';
       const bonus=shadow.getElementById('tdh-claim-bonus')?.closest('.fl-switch');if(bonus)advanced.append(bonus);
@@ -12925,7 +12960,7 @@ const ExtraPotionsCore = (() => {
       const notifications=[...advanced.querySelectorAll('details')].find(d=>d.querySelector(':scope>summary')?.textContent==='Notifications');
       const interruptions=[...advanced.querySelectorAll('details')].find(d=>d.querySelector(':scope>summary')?.textContent==='Interruption Rules');
       const pause=advanced.querySelector('#tdh-pause-switch')?.closest('.mini-row');if(pause&&interruptions)interruptions.append(pause);
-      settingsBody.replaceChildren(...[claim,policyRow,mute,notifications,advanced].filter(Boolean));
+      settingsBody.replaceChildren(...[enabled,claim,policyRow,mute,notifications,advanced].filter(Boolean));
       refreshStreamPolicyControl();
       const search=document.createElement('input');search.type='search';search.id='tdh-campaign-search';search.placeholder='Find a Game';search.setAttribute('aria-label','Search Campaigns');search.addEventListener('input',filterCampaignRows);drops.prepend(search);
       const empty=document.createElement('p');empty.id='tdh-campaign-filter-empty';empty.hidden=true;empty.textContent='No matching campaigns.';drops.append(empty);
@@ -13425,9 +13460,10 @@ const ExtraPotionsCore = (() => {
   ${scope} ::selection{background:${alpha(p.accent, 35)};color:${p.text}}`;
     }
 
+    function dropperPaused() { return Boolean(ExtraPotionsCore.suiteSitePaused?.()) || store.settings().enabled === false; }
     function applySiteColors() {
       if (!site.twitchControls) return;
-      if (ExtraPotionsCore.suiteSitePaused?.()) { siteColors?.clear(); return; }
+      if (dropperPaused()) { siteColors?.clear(); return; }
       siteColors ??= ExtraPotionsCore.createSiteColors({
         product: 'dropper',
         css: twitchSiteColorCss,
@@ -13932,7 +13968,7 @@ const ExtraPotionsCore = (() => {
     function syncCompactState() {
       const card = lastView.card;
       const pause = shadowNode('tdh-card-pause');
-      if (pause) { pause.textContent = card.pauseText; pause.disabled = card.pauseDisabled; }
+      if (pause) { pause.textContent = card.pauseText; pause.disabled = card.pauseDisabled || dropperPaused(); }
       const menu = shadowNode('tdh-card-menu');
       if (menu) { menu.textContent = 'Menu'; menu.setAttribute('aria-expanded', String(railOpen)); menu.setAttribute('aria-label', railOpen ? 'Close Dropper Menu' : 'Open Dropper Menu'); }
       const cls = `state-pill${card.tone ? ` ${card.tone}` : ''}`;
@@ -13973,7 +14009,7 @@ const ExtraPotionsCore = (() => {
       const prefix = /^\[\d{1,3}%\]\s+/;
       const title = cleanText(document.title);
       if (title && !prefix.test(title)) lastNativeTitle = title;
-      const progress = settings.progressInTitle ? lastView.titleProgress : '';
+      const progress = settings.progressInTitle && !dropperPaused() ? lastView.titleProgress : '';
       if (!progress) { if (prefix.test(title) && lastNativeTitle) document.title = lastNativeTitle; return; }
       const wanted = `[${progress}] ${lastNativeTitle || title.replace(prefix, '') || 'Twitch'}`;
       if (document.title !== wanted) document.title = wanted;
@@ -13993,7 +14029,10 @@ const ExtraPotionsCore = (() => {
       const state = intent.snapshot(), lock = manualLock();
       setText('tdh-viewing-status', state.manualStream ? 'Your selected stream is protected from automatic navigation.' : 'Automatic navigation follows your stream settings.');
       const resume = shadowNode('tdh-resume-playback');
-      if (resume) resume.hidden = !state.paused && state.playback === 'playing';
+      if (resume) resume.hidden = dropperPaused() || (!state.paused && state.playback === 'playing');
+      // While Dropper is off the player is left as it is.
+      const restorePlayer = shadowNode('tdh-restore-channel-player-now');
+      if (restorePlayer) restorePlayer.disabled = dropperPaused();
       refreshStreamPolicyControl();
       const streamLock = shadowNode('tdh-stream-lock');
       if (streamLock) {
@@ -14015,8 +14054,9 @@ const ExtraPotionsCore = (() => {
       if (intent.snapshot().paused) return null;
       if (lastView.eligibilityCode === 'account-link') return { action: 'connections', label: 'Open Connections' };
       if (lock && snapshot.diagnosis === 'credit-stalled') return { action: 'unlock', label: 'Release Stream Lock' };
-      if (snapshot.offlineSince || snapshot.mismatchSince || snapshot.diagnosis === 'credit-stalled') return { action: 'find-stream', label: 'Find Another Stream' };
-      if (!watchingLogin() && currentDrop) return { action: 'find-stream', label: 'Find Eligible Stream' };
+      const off = dropperPaused();
+      if (!off && (snapshot.offlineSince || snapshot.mismatchSince || snapshot.diagnosis === 'credit-stalled')) return { action: 'find-stream', label: 'Find Another Stream' };
+      if (!off && !watchingLogin() && currentDrop) return { action: 'find-stream', label: 'Find Eligible Stream' };
       if (currentDrop && !(snapshot.state === 'earning' && snapshot.verification)) return { action: 'recheck', label: 'Recheck Twitch' };
       return null;
     }
@@ -14052,7 +14092,7 @@ const ExtraPotionsCore = (() => {
     }
 
     const SWITCHES = {
-      'tdh-claim-bonus': 'claimBonus', 'tdh-keep-tab': 'keepTabActive', 'tdh-claim-drops': 'claimDrops', 'tdh-progress-title': 'progressInTitle',
+      'tdh-enabled': 'enabled', 'tdh-claim-bonus': 'claimBonus', 'tdh-keep-tab': 'keepTabActive', 'tdh-claim-drops': 'claimDrops', 'tdh-progress-title': 'progressInTitle',
       'tdh-find-next': 'findNextStream', 'tdh-mute-next': 'muteRestarted', 'tdh-background-earning': 'backgroundEarning', 'tdh-resume-session': 'resumeSessionOnRestart',
       'tdh-reduce-motion': 'reduceMotion', 'tdh-drop-details': 'dropDetails', 'tdh-hide-sub-promos': 'hideTwitchSubscriptionPromos', 'tdh-restore-channel-player': 'restoreChannelPlayer', 'tdh-remember-content-warnings': 'rememberContentWarnings',
     };
@@ -14216,6 +14256,7 @@ const ExtraPotionsCore = (() => {
     function handleSkipStreamerClick() {
       const active = cleanText(watchingLogin()).toLowerCase(), armed = skipStreamerArmSnapshot();
       clearSkipStreamerArm();
+      if (dropperPaused()) { render(); return; }
       if (armed && active && armed.login === active) { controller.skipStream(); render(); return; }
       if (!active || !currentDrop) { setStatus('No active stream to skip'); notifyUser('No active stream to skip'); return; }
       skipStreamerArm = { login: active, expiresAt: Date.now() + SKIP_STREAMER_ARM_MS };
@@ -14225,7 +14266,7 @@ const ExtraPotionsCore = (() => {
     function renderSkipStreamerControl() {
       const button = shadowNode('tdh-skip-streamer');
       if (!button) return;
-      const active = cleanText(watchingLogin()).toLowerCase(), canSkip = Boolean(currentDrop && active);
+      const active = cleanText(watchingLogin()).toLowerCase(), canSkip = Boolean(currentDrop && active && !dropperPaused());
       let armed = skipStreamerArmSnapshot();
       if (armed && (!canSkip || armed.login !== active)) { clearTimeout(skipStreamerArmTimer); skipStreamerArmTimer = null; skipStreamerArm = { login: '', expiresAt: 0 }; armed = null; }
       const label = button.querySelector('.skip-label'), countdown = button.querySelector('.skip-countdown');
@@ -14239,6 +14280,7 @@ const ExtraPotionsCore = (() => {
     }
 
     function cardPause() {
+      if (dropperPaused()) { render(); return; }
       syncViewingContext();
       if (intent.snapshot().paused || page.playbackNeedsInput?.()) ensureStreamPlaying(true);
       else { intent.pause(true); const video = document.querySelector('video'); if (video && !video.paused) { try { video.pause(); } catch (_) { /* the player refused */ } } }
@@ -14249,6 +14291,7 @@ const ExtraPotionsCore = (() => {
     function systemHealthSnapshot() {
       if (site.health) return site.health();
       const snapshot = controller.snapshot(), checkedAt = drops.snapshot().lastPollAt || null;
+      if (store.settings().enabled === false) return { state: 'paused', reason: 'Dropper is off. Your settings are kept.', checkedAt };
       if (ExtraPotionsCore.suiteSitePaused?.() || intent.snapshot().paused) return { state: 'paused', reason: 'Automatic viewing changes are paused. Pending reward confirmation is preserved.', checkedAt };
       if (snapshot.recoveryLoop?.suspended) return { state: 'attention', reason: 'Automatic recovery stopped after repeated stream changes or reloads.', checkedAt, action: { label: 'Resume Recovery', run: () => { controller.resumeRecovery(); render(); } } };
       if (snapshot.state === 'earning' && controller.earningConfirmed()) return { state: 'working', reason: 'Twitch has recently credited reward progress.', checkedAt };
@@ -14294,8 +14337,8 @@ const ExtraPotionsCore = (() => {
     function bindDropperControls() {
       const s = ui.shadow;
       s.getElementById('tdh-forget-content-warnings')?.addEventListener('click', () => setStatus(contentWarningMemory.clear() ? 'Accepted content warnings forgotten across Twitch' : 'Could not clear remembered warnings in your userscript manager'));
-      s.getElementById('tdh-restore-channel-player-now')?.addEventListener('click', () => setStatus(restoreChannelPlayer(true) ? 'Channel player restore requested' : 'No compatible Twitch mini-player found on this channel page'));
-      s.getElementById('tdh-resume-playback')?.addEventListener('click', () => { ensureStreamPlaying(true); render(); });
+      s.getElementById('tdh-restore-channel-player-now')?.addEventListener('click', () => { if (dropperPaused()) return render(); setStatus(restoreChannelPlayer(true) ? 'Channel player restore requested' : 'No compatible Twitch mini-player found on this channel page'); });
+      s.getElementById('tdh-resume-playback')?.addEventListener('click', () => { if (!dropperPaused()) ensureStreamPlaying(true); render(); });
       s.getElementById('tdh-switch-policy')?.addEventListener('change', event => applyStreamSwitchingPolicy(event.target.value));
       s.getElementById('tdh-stream-lock')?.addEventListener('click', () => {
         const login = cleanText(watchingLogin()).toLowerCase(), locked = Boolean(manualLock());
@@ -14308,6 +14351,7 @@ const ExtraPotionsCore = (() => {
         if (action === 'connections') openOutside(TWITCH_CONNECTIONS_URL);
         else if (action === 'unlock') store.session.remove('manualStreamLock');
         else if (action === 'find-stream') {
+          if (dropperPaused()) { render(); return; }
           claimAutomationTab();
           store.session.remove('manualStreamLock');
           syncViewingContext();
@@ -14393,7 +14437,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.2.5';
+  const APP_VERSION = '4.2.6';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -14479,6 +14523,8 @@ const ExtraPotionsCore = (() => {
       save: state => store.session.set('viewingIntent', state, state.account),
     });
     let controller = null;
+    // Paused when the suite's site switch is on or Enable Dropper is off.
+    const sitePaused = () => Boolean(ExtraPotionsCore.suiteSitePaused?.()) || store.settings().enabled === false;
     const startedAt = Date.now();
     const tabs = createTabs({ store, local, startedAt, describe: () => {
       const route = controller?.snapshot();
@@ -14487,7 +14533,7 @@ const ExtraPotionsCore = (() => {
     const page = createPage({
       store, session, gm, pageWindow, intent, log, startedAt, settings: () => store.settings(), onChange: changed('page'),
       wantedGame: () => controller?.snapshot().target?.game || '',
-      isAutomationTab: tabs.isSwitchingTab, sitePaused: () => Boolean(ExtraPotionsCore.suiteSitePaused?.()),
+      isAutomationTab: tabs.isSwitchingTab, sitePaused,
     });
     // The viewer's "Stay on This Stream" lock holds only on the stream it was set on.
     function manualLock() {
@@ -14504,7 +14550,7 @@ const ExtraPotionsCore = (() => {
       target: () => { const selected = controller?.snapshot().target; return selected ? (findReward(drops?.campaigns() || [], selected) || selected) : null; },
       inventory: () => drops?.inventory() || [],
       onConfirmed: attempt => drops?.markClaimed(attempt), requestPoll: (reason, urgent) => drops?.request(reason, urgent),
-      sitePaused: () => Boolean(ExtraPotionsCore.suiteSitePaused?.()),
+      sitePaused,
     });
     const campaignsPage = createCampaignsPage({ log });
     drops = createDrops({ store, twitch, campaigns, claims, campaignsPage, page, cookie: readCookie, log, controller: () => controller, onChange: changed('drops') });
@@ -14515,7 +14561,7 @@ const ExtraPotionsCore = (() => {
       navigate: (url, reason) => { page.noteNavigation(url, reason); page.open(url); },
       slugFor: target => page.slugFor(target),
       inCharge: () => tabs.inCharge(), switchingTab: tabs.isSwitchingTab, manualLock,
-      sitePaused: () => Boolean(ExtraPotionsCore.suiteSitePaused?.()),
+      sitePaused,
     });
     // Every settings change goes through here, so the modules that cache settings see it at once.
     function saveSettings(patch) {
@@ -14524,6 +14570,7 @@ const ExtraPotionsCore = (() => {
       page.refreshSettings();
       claims.refreshSettings();
       if (before.hideTwitchSubscriptionPromos !== after.hideTwitchSubscriptionPromos) (after.hideTwitchSubscriptionPromos ? page.promos.suppress : page.promos.restore)();
+      if (before.enabled !== after.enabled) followPause();
       ui?.render();
       return after;
     }
@@ -14573,7 +14620,17 @@ const ExtraPotionsCore = (() => {
     const bridge = createBridge({ store, twitch, drops, page, pageWindow, log });
     let timer = 0;
     // Page work and the controller run every heartbeat; a poll still in flight is skipped by drops itself.
+    // Claims, site colors, promos and the page follow a pause or resume at once, also when another tab changed
+    // Enable Dropper (the heartbeat notices the stored setting changed).
+    let lastPaused = null;
+    function followPause() {
+      lastPaused = sitePaused();
+      claims.refreshSettings();
+      if (sitePaused()) page.promos.restore(); else heartbeat();
+      ui?.siteControl();
+    }
     async function heartbeat() {
+      if (lastPaused !== null && lastPaused !== sitePaused()) followPause();
       page.heartbeat();
       await drops.heartbeat();
       await claims.heartbeat();
@@ -14592,11 +14649,11 @@ const ExtraPotionsCore = (() => {
       ExtraPotionsCore.onSuiteEvent?.(event => {
         if (event.type !== 'suite.site-control' || event.detail?.hostname !== location.hostname.toLowerCase()) return;
         claims.refreshSettings();
-        if (ExtraPotionsCore.suiteSitePaused?.()) page.promos.restore(); else heartbeat();
-        ui.siteControl();
+        followPause();
       }, { type: 'suite.site-control' });
       log('lifecycle', `Dropper ${APP_VERSION} started`);
       page.boot();
+      lastPaused = sitePaused();
       claims.syncWatchers();
       tabs.start();
       for (const type of ['focus', 'pageshow']) window.addEventListener(type, heartbeat, { passive: true });

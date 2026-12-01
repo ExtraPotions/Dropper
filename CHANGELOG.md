@@ -1,3 +1,9 @@
+## 4.2.6 — 2026-11-30
+
+- Enable Dropper at the top of Settings pauses Dropper on Twitch and turns it back on.
+- Long channel and category names on the progress card end in an ellipsis instead of being cut off.
+- Licensed under the MIT License; built on Core 3.18.4.
+
 ## 4.2.5 — 2026-11-25
 
 - The Twitch theme uses charcoal with Dropper's purple instead of Slate Blue.

@@ -24,7 +24,7 @@ Twitch and Kick determine eligibility and credit. Saved choices, manual stream h
 
 ---
 
-[Usage](docs/usage.md) · [Changelog](CHANGELOG.md) · [Support](https://ko-fi.com/expdare) · [Code license](LICENSE-CODE.md) · [Artwork and documentation license](LICENSE-ASSETS.md)
+[Usage](docs/usage.md) · [Changelog](CHANGELOG.md) · [Support](https://ko-fi.com/expdare) · [MIT License](LICENSE)
 
 Donations are optional. All features remain available without donating.
 
