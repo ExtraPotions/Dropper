@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.2.6
+// @version      4.3.0
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,6 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
+// Dropper notes: ["Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.","Stay on This Stream shows clearly when it is on, and update cards stay open while you use them.","Larger switches on touch screens; built on Core 3.19.0."]
 
 
 // Dropper Manager Metadata
@@ -69,6 +70,11 @@
 // TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // Native exp-core foundation. Shared UI primitives are owned and maintained here.
+// The one "chosen" look: an on switch and a pressed button share this fill and border.
+const expChosenStyle = ({ panel = 'var(--theme-panel)', line = 'var(--theme-line)', accent = 'var(--theme-accent)' } = {}) => Object.freeze({
+  fill: `color-mix(in srgb,${panel} 72%,${accent} 28%)`,
+  border: `color-mix(in srgb,${line} 52%,${accent} 48%)`,
+});
 const CoreFoundation = (() => {
 const THEME_MODES = Object.freeze(['light', 'dark', 'system']);
 const normalizeThemeMode = value => THEME_MODES.includes(value) ? value : 'system';
@@ -253,13 +259,13 @@ function css() {
       .header-title-row { display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap; }
       [data-exp-part="title"] { margin:0; font-size:15px; font-weight:800; line-height:1.1; }
       [data-exp-part="version"] {
-        min-height:18px; padding:1px 6px; border:1px solid #4a3b61; border-radius:5px;
-        background:#1b1721; color:#c9a7ff; cursor:pointer; font:800 var(--exp-font-size-small,11px)/1 ui-sans-serif,system-ui,sans-serif;
+        min-height:18px; padding:1px 6px; border:1px solid color-mix(in srgb,var(--theme-line) 66%,var(--theme-accent) 34%); border-radius:5px;
+        background:color-mix(in srgb,var(--theme-panel) 88%,var(--theme-accent) 12%); color:var(--theme-accent2,var(--theme-accent)); cursor:pointer; font:800 var(--exp-font-size-small,11px)/1 ui-sans-serif,system-ui,sans-serif;
         white-space:nowrap;
       }
       [data-exp-part="version"]:hover,
       [data-exp-part="version"]:focus-visible {
-        border-color:#9147ff; background:#251d31; color:#fff; outline:none;
+        border-color:var(--theme-accent); background:color-mix(in srgb,var(--theme-panel) 80%,var(--theme-accent) 20%); color:var(--theme-text); outline:none;
       }
       [data-exp-part="subtitle"] {
         margin-top:2px; font-size:var(--exp-font-size-small,11px); line-height:1.2; color:#adadb8;
@@ -267,8 +273,8 @@ function css() {
       }
       [data-exp-part="close"] { font:18px/1 Arial,sans-serif; }
       [data-exp-part="close"]:hover,
-      [data-exp-part="close"]:focus-visible { border-color:#9147ff; color:#fff; background:#211b2b; outline:none; }
-      .header-divider { height:1px; width:100%; margin:5px 0; background:linear-gradient(90deg,transparent,#9147ff88 50%,transparent); }
+      [data-exp-part="close"]:focus-visible { border-color:var(--theme-accent); color:var(--theme-text); background:color-mix(in srgb,var(--theme-panel) 84%,var(--theme-accent) 16%); outline:none; }
+      .header-divider { height:1px; width:100%; margin:5px 0; background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--theme-accent) 53%,transparent) 50%,transparent); }
       .update-notice {
         position:fixed; display:block; width:100%; max-width:calc(100vw - 24px); margin:0; padding:10px;
         box-sizing:border-box;
@@ -285,7 +291,6 @@ function css() {
       .update-notice[hidden] { display:none; }
       .update-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding-right:22px; }
       .update-heading { min-width:0; }
-      .update-kicker { margin-bottom:2px; color:var(--theme-accent2); font-size:var(--exp-font-size-small,11px); font-weight:900; letter-spacing:.08em; text-transform:uppercase; }
       .update-title { font-size:var(--exp-font-size-body,13px); line-height:1.25; font-weight:850; color:var(--theme-text); }
       .update-version {
         flex:none; padding:2px 6px;
@@ -352,8 +357,8 @@ function css() {
       .toast[hidden] { display:none; }
       .fl-tool-panel { position:relative; margin-top:5px; border:1px solid #27272d; background:#19191e; border-radius:9px; overflow:visible; }
       .fl-tool-header { display:flex; justify-content:space-between; align-items:flex-start; height:auto; min-height:0; padding:7px 8px; cursor:pointer; border-radius:8px; }
-      .fl-tool-header:hover { background:#9147ff18; }
-      .fl-tool-header.last-opened { box-shadow:inset 3px 0 0 #b783ff; }
+      .fl-tool-header:hover { background:color-mix(in srgb,var(--theme-accent) 9%,transparent); }
+      .fl-tool-header.last-opened { box-shadow:inset 3px 0 0 var(--theme-accent2,var(--theme-accent)); }
       .fl-tool-title { min-width:0; flex:1; font-size:var(--exp-font-size-body,13px); font-weight:700; white-space:normal; overflow-wrap:anywhere; }
       .fl-tool-chevron { background:none; border:0; color:#adadb8; cursor:pointer; }
       .fl-tool-body { padding:0 10px 8px; }
@@ -393,16 +398,16 @@ function css() {
         box-shadow:none;
         transition:.15s transform,.15s background;
       }
-      .toggleSwitch[aria-checked="true"] {
-        border-color:color-mix(in srgb,var(--theme-line) 52%,var(--theme-accent) 48%);
-        background:color-mix(in srgb,var(--theme-panel) 72%,var(--theme-accent) 28%);
+      .toggleSwitch[aria-checked="true"],button[aria-pressed="true"] {
+        border-color:${expChosenStyle().border};
+        background:${expChosenStyle().fill};
       }
       .toggleSwitch[aria-checked="true"]::after {
         transform:translateX(14px);
         background:var(--theme-text);
       }
       .life-btn { width:100%; min-height:28px; margin-top:6px; font-size:var(--exp-font-size-body,13px); }
-      .life-btn.last-opened { box-shadow:inset 3px 0 0 #b783ff; }
+      .life-btn.last-opened { box-shadow:inset 3px 0 0 var(--theme-accent2,var(--theme-accent)); }
       .select-lite { min-width:0; max-width:72px; background:#111114; color:#efeff1; border:1px solid #34343b; border-radius:6px; padding:4px 6px; font-size:var(--exp-font-size-body,13px); }
       .auth-required {
         grid-column:1/-1;
@@ -451,6 +456,7 @@ function css() {
         .toggleSwitch::after { border-color:CanvasText; background:CanvasText; }
         .toggleSwitch[aria-checked="true"] { border-color:Highlight; background:Highlight; }
         .toggleSwitch[aria-checked="true"]::after { border-color:HighlightText; background:HighlightText; }
+        button[aria-pressed="true"] { forced-color-adjust:none; border-color:Highlight; background:Highlight; color:HighlightText; }
       }
       .exp-core-theme[data-ui-theme="warm"] [data-exp-part="dock"]:not([data-exp-menu-layout="lean"]) {
         border:1px solid color-mix(in srgb,var(--theme-line) 84%,var(--theme-accent) 16%) !important;
@@ -485,6 +491,14 @@ function css() {
       .exp-core-theme[data-ui-theme="contrast"] .toggleSwitch[aria-checked="true"]::after {
         background:#050505;
         border-color:#fff;
+      }
+      @media (pointer:coarse) {
+        .toggleSwitch { width:46px; height:28px; min-width:46px; max-width:46px; min-height:28px; max-height:28px; }
+        .queue-switches>.fl-switch>.toggleSwitch { flex-basis:46px; }
+        .toggleSwitch::after { top:3px; left:3px; width:20px; height:20px; }
+        .toggleSwitch[aria-checked="true"]::after { transform:translateX(18px); }
+        .exp-core-theme[data-ui-theme="contrast"] .toggleSwitch::after { top:1px; left:1px; width:22px; height:22px; }
+        .exp-core-theme[data-ui-theme="contrast"] .toggleSwitch[aria-checked="true"]::after { transform:translateX(18px); }
       }
       .campaign-manager-title { min-width:0; font-size:var(--exp-font-size-body,13px); font-weight:800; color:var(--theme-text); }
       .campaign-manager-summary { flex:0 0 auto; font-size:var(--exp-font-size-small,11px); font-weight:700; color:var(--theme-muted); }
@@ -622,6 +636,33 @@ const ExtraPotionsDiagnostics = (() => {
     .replace(/\b\d{3}-\d{7}-\d{7}\b/g, '[order-id]')
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[opaque-id]')
     .slice(0, 2000);
+  // Error messages quote the selectors, JSON and paths they failed on. For messages only (not every report string,
+  // and not stacks below their first line): quoted text goes unless it is one identifier such as a property name,
+  // page paths and runs of three or more digits go, and the message is capped at 200 characters.
+  const cleanErrorMessage = value => redact(value)
+    .replace(/(?<![\w])(["'`])((?:\\.|(?!\1)[^\\])*)\1(?![\w])/g, (match, quote, inner) => /^[A-Za-z_$][\w$]{0,40}$/.test(inner) ? match : quote + '…' + quote)
+    .replace(/(^|[\s(=:,[])\/(?!\/)[\w.~%@+-]+(?:\/[\w.~%@+-]*)*/g, '$1[path]')
+    .replace(/\d{3,}/g, '#')
+    .replace(/\s*\n\s*/g, ' ')
+    .slice(0, 200);
+  // A stack repeats the message before its frames ("Name: message" in V8). That known header is removed whole,
+  // then only lines that look like frames are kept (redacted) under the cleaned message, so the stack cannot carry
+  // what the message drops, even when message text resembles a frame.
+  const STACK_FRAME = /^\s*at\s|@.*:\d+:\d+\)?\s*$/;
+  const cleanErrorStack = (stack, message, name) => {
+    if (!stack) return '';
+    const label = String(name || 'Error'), text = String(message ?? '');
+    const raw = String(stack);
+    const first = raw.split('\n')[0];
+    // The exact header first: "Name: message", "message", or "Name" alone for an error without a message (V8).
+    const head = [`${label}: ${text}`, text, text ? '' : label].find(value => value && raw.startsWith(value + '\n'));
+    let frames = [];
+    if (head) frames = raw.slice(head.length + 1).split('\n').filter(line => STACK_FRAME.test(line));
+    // Frames only (Firefox, Safari): kept, unless the first line is a header in disguise ("Name: …@file:1:2").
+    else if (STACK_FRAME.test(first) && first !== label && !first.startsWith(label + ':')) frames = raw.split('\n').filter(line => STACK_FRAME.test(line));
+    // Any other header (a stack captured before the message changed) is not trusted: no frames.
+    return `${redact(label)}: ${cleanErrorMessage(text)}` + (frames.length ? '\n' + redact(frames.join('\n')) : '');
+  };
   const RESOURCE_INITIATOR_TYPES = new Set(['audio','beacon','css','embed','fetch','font','iframe','img','link','navigation','object','ping','script','track','video','xmlhttprequest','other']);
   const resourceInitiatorType = value => {
     const type = String(value || '').trim().toLowerCase();
@@ -637,7 +678,7 @@ const ExtraPotionsDiagnostics = (() => {
     if (seen.has(value)) return '[circular]';
     seen.add(value);
     try {
-      if (value instanceof Error) return { name: redact(value.name), message: redact(value.message), stack: redact(value.stack || '') };
+      if (value instanceof Error) return { name: redact(value.name), message: cleanErrorMessage(value.message), stack: cleanErrorStack(value.stack || '', value.message, value.name) };
       if (Array.isArray(value)) return value.slice(0, 100).map(item => clean(item, depth + 1, seen));
       const result = {};
       for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value)).slice(0, 150)) {
@@ -690,7 +731,7 @@ const ExtraPotionsDiagnostics = (() => {
   }
   const onError = event => record('error', event.target === window ? 'runtime-error' : 'resource-error',
     event.target === window
-      ? [event.error || event.message, { line: event.lineno, column: event.colno }]
+      ? [event.error || cleanErrorMessage(event.message || ''), { line: event.lineno, column: event.colno }]
       : [resourceErrorDetails(event.target)]);
   const onRejection = event => record('error', 'unhandled-rejection', [event.reason]);
   addEventListener('error', onError, true);
@@ -900,7 +941,7 @@ const ExtraPotionsDiagnostics = (() => {
     bindControls({ show, copy, output, getReport, notify });
     actions.append(show, copy); wrapper.append(actions, output); return wrapper;
   }
-  return Object.freeze({ createReport, readabilityScan, registerProduct, compatibility, bindControls, createControls, reportSource, dispose });
+  return Object.freeze({ createReport, readabilityScan, registerProduct, compatibility, bindControls, createControls, reportSource, dispose, cleanErrorMessage, cleanErrorStack });
 })();
 
 /* Canonical ExtraPotions shared lifecycle runtime. */
@@ -931,7 +972,7 @@ function createProductLifecycle(shared) {
   }
 
   const safeError = (error, source = 'core') => {
-    const message = String(error && error.message || error || 'Unknown error').replace(/https?:\/\/\S+/g, '[url]').slice(0, 180);
+    const message = ExtraPotionsDiagnostics.cleanErrorMessage(String(error && error.message || error || 'Unknown error'));
     errors.push({ source, code: error && error.code || 'UNEXPECTED', message, at: Date.now() });
     if (errors.length > 12) errors.shift();
   };
@@ -1118,11 +1159,10 @@ function createProductLifecycle(shared) {
     if (typeof callback !== 'function') throw new TypeError('Navigation callback must be a function');
     if (typeof shared.observeNavigation === 'function') {
       let disposed = false;
-      const stop = shared.observeNavigation(event => callback({
-        href: event.href,
-        kind: event.kind,
-        epoch: event.epoch,
-      }), { owner: 'lifecycle' });
+      // A subscriber that throws is recorded in this lifecycle's diagnostics instead of only reaching the console.
+      const stop = shared.observeNavigation(event => {
+        try { callback({ href: event.href, kind: event.kind, epoch: event.epoch }); } catch (error) { safeError(error, 'core.navigation'); }
+      }, { owner: 'lifecycle' });
       const cleanup = () => {
         if (disposed) return;
         disposed = true;
@@ -1136,7 +1176,9 @@ function createProductLifecycle(shared) {
     const subscriber=({href})=>{if(href!==previous){previous=href;callback({href});}};
     if (!stopNavigationHooks) {
       const originals={},wrappers={};
-      const check=()=>{const href=location.href;for(const notify of [...navigationSubscribers])notify({href});};
+      // Each subscriber runs on its own: one that throws is recorded, the others still hear the change, and the
+      // page's own pushState/replaceState never sees the error.
+      const check=()=>{const href=location.href;for(const notify of [...navigationSubscribers]){try{notify({href});}catch(error){safeError(error,'core.navigation');}}};
       for(const name of ['pushState','replaceState']){const original=history[name];originals[name]=original;const wrapped=function(...args){const result=Reflect.apply(original,this,args);check();return result;};wrappers[name]=wrapped;history[name]=wrapped;}
       addEventListener('popstate',check);addEventListener('hashchange',check);globalThis.navigation?.addEventListener('currententrychange',check);
       stopNavigationHooks=()=>{for(const name of Object.keys(wrappers))if(history[name]===wrappers[name])history[name]=originals[name];removeEventListener('popstate',check);removeEventListener('hashchange',check);globalThis.navigation?.removeEventListener('currententrychange',check);stopNavigationHooks=null;};
@@ -2179,12 +2221,14 @@ const ExpMenuLayout = (() => {
     ${C} :is(button,input,select,textarea){font-family:inherit!important;font-size:13px!important;line-height:1.4!important;max-width:100%!important;min-width:0!important;color:var(--theme-text)!important;box-shadow:none!important}
     ${C} button:not([role=switch]),${C} :is(input:not([type=range]),textarea){min-height:26px!important;height:auto!important;margin:0!important;padding:2px 8px!important;border:1px solid color-mix(in srgb,var(--theme-text) 23%,transparent)!important;border-radius:6px!important;background:color-mix(in srgb,var(--theme-text) 7%,var(--theme-panel))!important;font-weight:400!important;white-space:normal!important;text-align:center!important}
     ${C} :is(input:not([type=range]),textarea){width:100%!important;text-align:start!important}
+    ${C} button[aria-pressed=true]{border-color:${expChosenStyle().border}!important;background:${expChosenStyle().fill}!important}
     ${C} button[role=switch]{position:relative!important;flex:0 0 34px!important;width:34px!important;min-width:34px!important;max-width:34px!important;height:24px!important;min-height:24px!important;max-height:24px!important;padding:0!important;border:0!important;border-radius:4px!important;background:transparent!important;box-shadow:none!important}
     ${C} button[role=switch]::before{content:'';position:absolute;inset:4px 1px;border:0!important;border-radius:4px!important;background:color-mix(in srgb,var(--theme-text) 18%,var(--theme-panel))!important}
     ${C} button[role=switch]::after{content:'';position:absolute!important;top:6px!important;left:3px!important;width:12px!important;height:12px!important;border:0!important;border-radius:2px!important;background:var(--theme-text)!important;transform:none!important}
     ${C} button[role=switch][aria-checked=true]::before{background:var(--theme-accent2)!important}
     ${C} button[role=switch][aria-checked=true]::after{left:19px!important;background:var(--theme-bg)!important}
     ${C} button[role=switch]>span{display:none!important}
+    @media(pointer:coarse){${C} button[role=switch]{flex-basis:46px!important;width:46px!important;min-width:46px!important;max-width:46px!important;height:36px!important;min-height:36px!important;max-height:36px!important}${C} button[role=switch]::after{top:8px!important;left:5px!important;width:20px!important;height:20px!important;border-radius:3px!important}${C} button[role=switch][aria-checked=true]::after{left:21px!important}${C} :is(input:not([type=range]):not([type=color]),textarea,select){font-size:16px!important}}
     ${C} .mini-row:has(#tdh-switch-policy){grid-template-columns:minmax(0,1fr) fit-content(70%)!important}
     ${C} .exp-native-popup{position:relative!important;display:block!important;min-width:0!important;width:100%!important;max-width:100%!important;border-radius:6px!important;flex:none!important}
     ${C} .exp-native-popup>select{position:absolute!important;inset:0!important;opacity:0!important;width:100%!important;height:100%!important;min-height:0!important;max-width:100%!important;min-width:0!important;margin:0!important;padding:0!important;z-index:1;cursor:pointer}
@@ -2232,7 +2276,7 @@ const ExpMenuLayout = (() => {
     .update-notice :is(.update-text,.update-list){overflow-wrap:anywhere;line-height:1.5}
     ${C} .row:has([data-exp-adapter-health=healthy]){display:none!important}
     ${S} [hidden]{display:none!important}
-    @media(forced-colors:active){${S} :is(button,input,select,textarea,summary){forced-color-adjust:auto!important;border-color:ButtonText!important}${C} button[role=switch]::before{background:ButtonFace!important;border:1px solid ButtonText!important}${C} button[role=switch][aria-checked=true]::before{background:Highlight!important}${C} button[role=switch]::after{background:ButtonText!important}${C} [data-exp-system-item=reset]>button{background:ButtonFace!important;color:ButtonText!important}}
+    @media(forced-colors:active){${S} :is(button,input,select,textarea,summary){forced-color-adjust:auto!important;border-color:ButtonText!important}${C} button[role=switch]::before{background:ButtonFace!important;border:1px solid ButtonText!important}${C} button[role=switch][aria-checked=true]::before{background:Highlight!important}${C} button[role=switch]::after{background:ButtonText!important}${C} [data-exp-system-item=reset]>button{background:ButtonFace!important;color:ButtonText!important}${C} button[aria-pressed=true]{forced-color-adjust:none!important;border-color:Highlight!important;background:Highlight!important;color:HighlightText!important}}
   `;
   const paths={gift:'M3 7h14v4H3Zm2 4v7h10v-7M10 7v11M10 7C4 7 4 1 7 2c3 0 3 5 3 5Zm0 0c6 0 6-6 3-5-3 0-3 5-3 5Z',sliders:'M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-8 1v4',system:'M10 4.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11Zm0 3.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0-6v2.5m0 11V18M2 10h2.5m11 0H18M4.34 4.34l1.77 1.77m7.78 7.78 1.77 1.77m0-11.32-1.77 1.77m-7.78 7.78-1.77 1.77',brush:'m4 15 9-11 3 3-9 10H3v-3',shield:'M10 2 3 5v5c0 4 7 8 7 8s7-4 7-8V5Z',bag:'M4 6h12v12H4ZM7 6V4a3 3 0 0 1 6 0v2',sparkle:'m10 2 2 6 6 2-6 2-2 6-2-6-6-2 6-2Z',feed:'M3 3h14v14H3ZM6 6h8M6 10h8m-8 4h5',read:'M3 3h6l1 2 1-2h6v14h-6l-1 1-1-1H3Zm7 2v13',filter:'M3 4h14l-5 6v7l-4-2v-5Z',screen:'M2 4h16v10H2Zm5 13h6m-3-3v3',globe:'M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM2 10h16M10 2c3 3 3 13 0 16M10 2c-3 3-3 13 0 16',people:'M7 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5 8v-3a5 5 0 0 1 10 0v3m1-9a3 3 0 0 0 0-6m1 9a4 4 0 0 1 4 4v2'};
   const iconFor={campaigns:'gift',drops:'gift',settings:'sliders',advanced:'sliders',look:'brush',appearance:'brush',system:'system',protect:'shield',protection:'shield',amazon:'bag',walmart:'bag',ebay:'bag',etsy:'bag',target:'bag','best buy':'bag',retailer:'bag',highlights:'sparkle',feed:'feed',read:'read',filters:'filter',people:'people',streams:'screen','current site':'globe',site:'globe'};
@@ -2413,6 +2457,7 @@ const ExpMenuTypography = (() => {
     [data-exp-menu-typography] :is(.row,.mini-row,.setting-row)>select{width:100%!important;max-width:100%!important;min-width:0!important;justify-self:end}
     [data-exp-menu-typography] select{box-sizing:border-box;min-height:32px!important;padding:5px 8px!important;font-size:var(--exp-font-size-body,14px)!important;line-height:1.4!important;font-weight:400}
     [data-exp-menu-typography] :is(input:not([type=range]):not([type=color]),textarea){font-size:var(--exp-font-size-body,14px)!important;line-height:1.45;min-height:32px}
+    @media(pointer:coarse){[data-exp-menu-typography] :is(input:not([type=range]):not([type=color]),textarea,select){font-size:16px!important}}
     [data-exp-menu-typography] .fl-tool-header{align-items:center!important;padding:9px 10px!important;gap:10px}
     [data-exp-menu-typography] .fl-tool-title{font-size:var(--exp-font-size-body,14px)!important;font-weight:600!important;line-height:1.4!important}
     [data-exp-menu-typography] .fl-tool-chevron{flex:none;display:grid;place-items:center;align-self:center;padding:0;width:14px;line-height:1.4}
@@ -2448,17 +2493,44 @@ const ExpMenuPreferences = (() => {
   let memory='compact';
   const valid=value=>Object.hasOwn(sizes,value)?value:'compact';
   function menuSizePreference(){try {const stored=localStorage.getItem(key);memory=valid(stored);}catch {}return memory;}
-  function setMenuSizePreference(size){memory=valid(size);try{localStorage.setItem(key,memory);}catch{}document.dispatchEvent(new CustomEvent(eventName,{detail:memory}));return memory;}
+  function setMenuSizePreference(size){memory=valid(size);memoryWidth=null;liveWidth=null;try{localStorage.setItem(key,memory);localStorage.removeItem(widthKey);}catch{}document.dispatchEvent(new CustomEvent(eventName,{detail:memory}));return memory;}
+  // A dragged menu width, saved per device like Menu Size. It applies only to the open menu; notices and
+  // closed-state cards keep the Menu Size width. Read values are clamped to the window, never rewritten by it.
+  const widthKey='exp:suite:menu-width',MIN_WIDTH=280,MAX_WIDTH=720,PAGE_ROOM=160;
+  let memoryWidth=null,liveWidth=null;
+  const clampWidth=(value,max=MAX_WIDTH)=>Math.round(Math.min(max,Math.max(MIN_WIDTH,value)));
+  // The widest the window allows, never narrower than the Menu Size width the menu already renders at.
+  const windowLimit=()=>Math.max(MIN_WIDTH,Math.min(MAX_WIDTH,Math.floor(innerWidth-PAGE_ROOM)));
+  const widthLimit=()=>Math.max(windowLimit(),sizes[menuSizePreference()].width);
+  function menuCustomWidth(){
+    try{const stored=Number(localStorage.getItem(widthKey));memoryWidth=Number.isFinite(stored)&&stored>0?clampWidth(stored):null;}catch{}
+    return liveWidth??memoryWidth;
+  }
+  function menuOpenWidth(){const custom=menuCustomWidth();return custom==null?sizes[menuSizePreference()].width:Math.min(custom,widthLimit());}
+  function setMenuWidth(width,{save=true}={}){
+    const value=width==null||!Number.isFinite(Number(width))?null:clampWidth(Number(width),widthLimit());
+    if(save){liveWidth=null;memoryWidth=value;try{value==null?localStorage.removeItem(widthKey):localStorage.setItem(widthKey,String(value));}catch{}}
+    else liveWidth=value;
+    document.dispatchEvent(new CustomEvent(eventName,{detail:menuSizePreference()}));
+    return value;
+  }
   function bindMenuSize({host,shadow,panel,onLayout=()=>{}}){
     const disposeTypography=ExpMenuTypography.mount({shadow,panel});
     function apply(size){
       memory=valid(size);const value=sizes[memory];host.dataset.expMenuSize=memory;
       for(const token of ['padding','row','control'])host.style.setProperty('--exp-menu-'+token,value[token]+'px');
       host.style.setProperty('--exp-font-size-body',value.body+'px');host.style.setProperty('--exp-font-size-small',value.small+'px');host.style.setProperty('--exp-menu-width',value.width+'px');
-      for(const select of shadow.querySelectorAll('[data-exp-menu-size-select]')){select.value=memory;select.dispatchEvent(new Event('input',{bubbles:true}));}
+      // While a dragged width is in use the select says Custom, so choosing any size (even the same one) clears it.
+      const custom=menuCustomWidth()!=null;
+      for(const select of shadow.querySelectorAll('[data-exp-menu-size-select]')){
+        let option=select.querySelector('option[value="custom"]');
+        if(custom&&!option){option=document.createElement('option');option.value='custom';option.textContent='Custom';option.disabled=true;select.append(option);}
+        if(option)option.hidden=!custom;
+        select.value=custom?'custom':memory;select.dispatchEvent(new Event('input',{bubbles:true}));
+      }
       onLayout();
     }
-    const changed=event=>apply(event.detail),storage=event=>{if(event.key===key||event.key===null)apply(menuSizePreference());};
+    const changed=event=>apply(event.detail),storage=event=>{if(event.key===key||event.key===widthKey||event.key===null)apply(menuSizePreference());};
     document.addEventListener(eventName,changed);addEventListener('storage',storage);apply(menuSizePreference());
     return ()=>{document.removeEventListener(eventName,changed);removeEventListener('storage',storage);disposeTypography();};
   }
@@ -2470,7 +2542,52 @@ const ExpMenuPreferences = (() => {
     for(const [value,label] of [['standard','Standard'],['compact','Compact'],['mini','Mini']]){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option);}
     select.value=menuSizePreference();select.addEventListener('change',()=>setMenuSizePreference(select.value));row.append(copy,select);return row;
   }
-  return Object.freeze({menuSizePreference,setMenuSizePreference,bindMenuSize,createMenuSizeControls,menuSizeTokens:()=>sizes[menuSizePreference()]});
+  const LEAN_GRIP=':is(#tdh-tools-dock,[data-exp-menu-layout="lean"])[data-exp-menu-layout="lean"]>[data-exp-menu-grip]:not([hidden])';
+  const GRIP_CSS=`[data-exp-menu-grip]{display:none}
+    ${LEAN_GRIP}{display:block;position:absolute;top:0;bottom:0;left:0;z-index:3;width:6px;margin:0;padding:0;border:0;background:transparent;cursor:ew-resize;touch-action:none;outline:none}
+    [data-exp-menu-grip]::after{content:"";position:absolute;top:12px;bottom:12px;left:1px;width:2px;border-radius:1px;background:transparent}
+    [data-exp-menu-grip]:is(:hover,[data-dragging])::after{background:color-mix(in srgb,var(--theme-accent) 70%,transparent)}
+    [data-exp-menu-grip]:focus-visible::after{top:4px;bottom:4px;width:3px;background:var(--theme-focus,var(--theme-accent2,var(--theme-accent)))}
+    @media(pointer:coarse){${LEAN_GRIP}{width:12px}}
+    @media(forced-colors:active){[data-exp-menu-grip]:is(:hover,:focus-visible,[data-dragging])::after{background:Highlight}}`;
+  // Drag the menu's page-facing (left) edge to widen it; double-click resets to the Menu Size width.
+  // Arrow keys move it in 16px steps, Home and End go to the narrowest and widest.
+  function bindMenuResize({host,shadow,panel}){
+    if(!shadow.querySelector('style[data-exp-menu-grip]')){const style=document.createElement('style');style.dataset.expMenuGrip='1';style.textContent=GRIP_CSS;shadow.append(style);}
+    const grip=document.createElement('div');grip.dataset.expMenuGrip='1';grip.dataset.expOwned='1';grip.tabIndex=0;
+    for(const [name,value] of [['role','separator'],['aria-orientation','vertical'],['aria-label','Menu Width']])grip.setAttribute(name,value);
+    let drag=null,frame=0,pending=null;
+    const refresh=()=>{
+      grip.hidden=windowLimit()<=MIN_WIDTH||host.dataset.menuSide==='viewport'||panel.hasAttribute('data-exp-menu-fixed-width');
+      grip.setAttribute('aria-valuemin',String(MIN_WIDTH));grip.setAttribute('aria-valuemax',String(widthLimit()));grip.setAttribute('aria-valuenow',String(menuOpenWidth()));
+      if(grip.parentNode!==panel)panel.append(grip);
+    };
+    const flush=()=>{frame=0;if(pending!=null)setMenuWidth(pending,{save:false});};
+    const down=event=>{
+      if(event.button!==0||grip.hidden)return;
+      event.preventDefault();
+      try{grip.setPointerCapture(event.pointerId);}catch{}
+      drag={id:event.pointerId,x:event.clientX,width:panel.getBoundingClientRect().width};pending=null;grip.dataset.dragging='1';
+    };
+    const move=event=>{if(!drag||event.pointerId!==drag.id)return;pending=drag.width+drag.x-event.clientX;if(!frame)frame=requestAnimationFrame(flush);};
+    const up=event=>{
+      if(!drag||event.pointerId!==drag.id)return;
+      cancelAnimationFrame(frame);frame=0;const width=pending;pending=null;drag=null;delete grip.dataset.dragging;
+      if(width!=null)setMenuWidth(width);refresh();
+    };
+    const key=event=>{
+      const now=menuOpenWidth(),next=({ArrowLeft:now+16,ArrowRight:now-16,Home:MIN_WIDTH,End:widthLimit()})[event.key];
+      // The key still reaches the menu, so it counts as activity and keeps the menu open.
+      if(next==null)return;event.preventDefault();setMenuWidth(next);refresh();
+    };
+    const reset=event=>{event.preventDefault();setMenuWidth(null);refresh();};
+    grip.addEventListener('pointerdown',down);grip.addEventListener('pointermove',move);grip.addEventListener('pointerup',up);grip.addEventListener('pointercancel',up);
+    grip.addEventListener('keydown',key);grip.addEventListener('dblclick',reset);
+    const side=new MutationObserver(refresh);side.observe(host,{attributes:true,attributeFilter:['data-menu-side']});side.observe(panel,{attributes:true,attributeFilter:['data-exp-menu-fixed-width']});
+    document.addEventListener(eventName,refresh);addEventListener('resize',refresh);refresh();
+    return ()=>{cancelAnimationFrame(frame);side.disconnect();document.removeEventListener(eventName,refresh);removeEventListener('resize',refresh);grip.remove();};
+  }
+  return Object.freeze({menuSizePreference,setMenuSizePreference,bindMenuSize,bindMenuResize,createMenuSizeControls,menuSizeTokens:()=>sizes[menuSizePreference()],menuCustomWidth,menuOpenWidth,setMenuWidth});
 })();
 
 // Site paint uses the charcoal menu neutrals with the product's colour and the shared device-mode resolver.
@@ -2550,7 +2667,7 @@ const ExpLauncherFlyout = (() => {
 // exp-core owns shared UI, launcher, diagnostics, update, and coordination behavior.
 const ExtraPotionsCore = (() => {
   'use strict';
-  const version = '3.18.4';
+  const version = '3.19.0';
   const sourceVersion = version; // Backward-compatible alias for Core's own foundation version.
   const SUPPORT_URL = 'https://ko-fi.com/expdare';
   const protocol = 'exp-core-coordination-v1';
@@ -2722,6 +2839,7 @@ const ExtraPotionsCore = (() => {
     .copy>.help,.row-copy>small,.help,.empty,.note,.meta{font-size:var(--exp-font-size-small,11px);line-height:1.4;color:var(--theme-muted)}
     .copy>.help,.row-copy>small{display:block;margin-top:3px}
     .toggleSwitch{padding:0;min-width:34px;max-width:34px;min-height:20px;max-height:20px}
+    @media (pointer:coarse){.toggleSwitch{min-width:46px;max-width:46px;min-height:28px;max-height:28px}}
     .toggleSwitch>span{display:none}
     .row>.life-btn,.mini-row>.life-btn{width:auto;min-width:50px;margin:0;padding:3px 7px}
     .row>select,.mini-row>select{max-width:55%}
@@ -2759,7 +2877,11 @@ const ExtraPotionsCore = (() => {
   const TOGGLE_MUTED = 'var(--theme-muted,var(--muted,#9aa0a6))';
   const TOGGLE_TEXT = 'var(--theme-text,var(--text,#f4f4f6))';
   const TOGGLE_ACCENT = 'var(--theme-accent,var(--accent,var(--teal,#8b5cf6)))';
-  const MATTE_TOGGLE_CHROME_CSS = `${TOGGLE}{position:relative!important;box-sizing:border-box!important;flex:none!important;width:34px!important;height:20px!important;min-width:34px!important;min-height:20px!important;padding:0!important;border:1px solid color-mix(in srgb,${TOGGLE_LINE} 88%,${TOGGLE_MUTED} 12%)!important;border-radius:6px!important;background:color-mix(in srgb,${TOGGLE_BG} 84%,${TOGGLE_PANEL} 16%)!important;background-image:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.018)!important;cursor:pointer!important}${TOGGLE}:not(:has(> span))::after{content:""!important;position:absolute!important;top:2px!important;left:2px!important;width:14px!important;height:14px!important;box-sizing:border-box!important;border:0!important;border-radius:4px!important;background:color-mix(in srgb,${TOGGLE_MUTED} 82%,${TOGGLE_TEXT} 18%)!important;box-shadow:none!important}${TOGGLE}>span{display:block!important;position:absolute!important;top:2px!important;left:2px!important;width:14px!important;height:14px!important;box-sizing:border-box!important;border:0!important;border-radius:4px!important;background:color-mix(in srgb,${TOGGLE_MUTED} 82%,${TOGGLE_TEXT} 18%)!important;box-shadow:none!important}${TOGGLE}[aria-checked="true"]{border-color:color-mix(in srgb,${TOGGLE_LINE} 52%,${TOGGLE_ACCENT} 48%)!important;background:color-mix(in srgb,${TOGGLE_PANEL} 72%,${TOGGLE_ACCENT} 28%)!important;background-image:none!important}${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{transform:translateX(14px)!important;background:${TOGGLE_TEXT}!important}${TOGGLE}[aria-checked="true"]>span{transform:translateX(14px)!important;background:${TOGGLE_TEXT}!important}:host([data-ui-theme="pride"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="pride"] ${TOGGLE}[aria-checked="true"],:host([data-theme-skin="gradient"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-theme-skin="gradient"]:not([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]{background-image:none!important;border-color:color-mix(in srgb,${TOGGLE_LINE} 52%,${TOGGLE_ACCENT} 48%)!important;background:color-mix(in srgb,${TOGGLE_PANEL} 72%,${TOGGLE_ACCENT} 28%)!important}:host([data-ui-theme="contrast"]) ${TOGGLE},:host([data-ui-theme="obsidian"]) ${TOGGLE},.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE},.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}{border:2px solid #fff!important;background:#050505!important;background-image:none!important}:host([data-ui-theme="contrast"]) ${TOGGLE}:not(:has(> span))::after,:host([data-ui-theme="obsidian"]) ${TOGGLE}:not(:has(> span))::after,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}:not(:has(> span))::after,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}:not(:has(> span))::after{top:0!important;left:0!important;border:1px solid #050505!important;background:#fff!important}:host([data-ui-theme="contrast"]) ${TOGGLE}>span,:host([data-ui-theme="obsidian"]) ${TOGGLE}>span,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}>span,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}>span{top:0!important;left:0!important;border:1px solid #050505!important;background:#fff!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"],:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]{background:#fff!important;border-color:#fff!important;background-image:none!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{background:#050505!important;border-color:#fff!important;transform:translateX(14px)!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]>span,:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"]>span,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"]>span,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]>span{background:#050505!important;border-color:#fff!important;transform:translateX(14px)!important}@media (forced-colors: active){${TOGGLE}{forced-color-adjust:none;border:1px solid CanvasText!important;background:Canvas!important;background-image:none!important}${TOGGLE}:not(:has(> span))::after{border-color:CanvasText!important;background:CanvasText!important}${TOGGLE}>span{border-color:CanvasText!important;background:CanvasText!important}${TOGGLE}[aria-checked="true"]{border-color:Highlight!important;background:Highlight!important;background-image:none!important}${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{border-color:HighlightText!important;background:HighlightText!important}${TOGGLE}[aria-checked="true"]>span{border-color:HighlightText!important;background:HighlightText!important}}`;
+  const TOGGLE_CHOSEN = expChosenStyle({ panel: TOGGLE_PANEL, line: TOGGLE_LINE, accent: TOGGLE_ACCENT });
+  const TOGGLE_CONTRAST = suffix => [':host([data-ui-theme="contrast"])', ':host([data-ui-theme="obsidian"])', '.exp-core-theme[data-ui-theme="contrast"]', '.exp-core-theme[data-ui-theme="obsidian"]'].map(scope => `${scope} ${TOGGLE}${suffix}`).join(',');
+  // Touch screens get a 46x28 switch; the knob keeps the same inset and travels further.
+  const COARSE_TOGGLE_CSS = `@media (pointer:coarse){${TOGGLE}{width:46px!important;height:28px!important;min-width:46px!important;max-width:46px!important;min-height:28px!important;max-height:28px!important}${TOGGLE}:not(:has(> span))::after,${TOGGLE}>span{top:3px!important;left:3px!important;width:20px!important;height:20px!important}${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,${TOGGLE}[aria-checked="true"]>span{transform:translateX(18px)!important}${TOGGLE_CONTRAST(':not(:has(> span))::after')},${TOGGLE_CONTRAST('>span')}{top:1px!important;left:1px!important;width:22px!important;height:22px!important}${TOGGLE_CONTRAST('[aria-checked="true"]:not(:has(> span))::after')},${TOGGLE_CONTRAST('[aria-checked="true"]>span')}{transform:translateX(18px)!important}}`;
+  const MATTE_TOGGLE_CHROME_CSS = `${TOGGLE}{position:relative!important;box-sizing:border-box!important;flex:none!important;width:34px!important;height:20px!important;min-width:34px!important;min-height:20px!important;padding:0!important;border:1px solid color-mix(in srgb,${TOGGLE_LINE} 88%,${TOGGLE_MUTED} 12%)!important;border-radius:6px!important;background:color-mix(in srgb,${TOGGLE_BG} 84%,${TOGGLE_PANEL} 16%)!important;background-image:none!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.018)!important;cursor:pointer!important}${TOGGLE}:not(:has(> span))::after{content:""!important;position:absolute!important;top:2px!important;left:2px!important;width:14px!important;height:14px!important;box-sizing:border-box!important;border:0!important;border-radius:4px!important;background:color-mix(in srgb,${TOGGLE_MUTED} 82%,${TOGGLE_TEXT} 18%)!important;box-shadow:none!important}${TOGGLE}>span{display:block!important;position:absolute!important;top:2px!important;left:2px!important;width:14px!important;height:14px!important;box-sizing:border-box!important;border:0!important;border-radius:4px!important;background:color-mix(in srgb,${TOGGLE_MUTED} 82%,${TOGGLE_TEXT} 18%)!important;box-shadow:none!important}${TOGGLE}[aria-checked="true"]{border-color:${TOGGLE_CHOSEN.border}!important;background:${TOGGLE_CHOSEN.fill}!important;background-image:none!important}${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{transform:translateX(14px)!important;background:${TOGGLE_TEXT}!important}${TOGGLE}[aria-checked="true"]>span{transform:translateX(14px)!important;background:${TOGGLE_TEXT}!important}:host([data-ui-theme="pride"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="pride"] ${TOGGLE}[aria-checked="true"],:host([data-theme-skin="gradient"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-theme-skin="gradient"]:not([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]{background-image:none!important;border-color:${TOGGLE_CHOSEN.border}!important;background:${TOGGLE_CHOSEN.fill}!important}:host([data-ui-theme="contrast"]) ${TOGGLE},:host([data-ui-theme="obsidian"]) ${TOGGLE},.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE},.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}{border:2px solid #fff!important;background:#050505!important;background-image:none!important}:host([data-ui-theme="contrast"]) ${TOGGLE}:not(:has(> span))::after,:host([data-ui-theme="obsidian"]) ${TOGGLE}:not(:has(> span))::after,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}:not(:has(> span))::after,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}:not(:has(> span))::after{top:0!important;left:0!important;border:1px solid #050505!important;background:#fff!important}:host([data-ui-theme="contrast"]) ${TOGGLE}>span,:host([data-ui-theme="obsidian"]) ${TOGGLE}>span,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}>span,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}>span{top:0!important;left:0!important;border:1px solid #050505!important;background:#fff!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"],:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"],.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]{background:#fff!important;border-color:#fff!important;background-image:none!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{background:#050505!important;border-color:#fff!important;transform:translateX(14px)!important}:host([data-ui-theme="contrast"]) ${TOGGLE}[aria-checked="true"]>span,:host([data-ui-theme="obsidian"]) ${TOGGLE}[aria-checked="true"]>span,.exp-core-theme[data-ui-theme="contrast"] ${TOGGLE}[aria-checked="true"]>span,.exp-core-theme[data-ui-theme="obsidian"] ${TOGGLE}[aria-checked="true"]>span{background:#050505!important;border-color:#fff!important;transform:translateX(14px)!important}@media (forced-colors: active){${TOGGLE}{forced-color-adjust:none;border:1px solid CanvasText!important;background:Canvas!important;background-image:none!important}${TOGGLE}:not(:has(> span))::after{border-color:CanvasText!important;background:CanvasText!important}${TOGGLE}>span{border-color:CanvasText!important;background:CanvasText!important}${TOGGLE}[aria-checked="true"]{border-color:Highlight!important;background:Highlight!important;background-image:none!important}${TOGGLE}[aria-checked="true"]:not(:has(> span))::after{border-color:HighlightText!important;background:HighlightText!important}${TOGGLE}[aria-checked="true"]>span{border-color:HighlightText!important;background:HighlightText!important}}` + COARSE_TOGGLE_CSS;
   const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
   const emit = (type, productId) => document.dispatchEvent(new CustomEvent('exp-core:coordination', { detail: { protocol, type, productId } }));
@@ -3937,6 +4059,21 @@ const ExtraPotionsCore = (() => {
   // (above it, or below it when the launchers are anchored at the top) and shares its right edge; when the
   // window is too short for that, it sits beside the menu, on its left, instead of overlapping it. With no
   // menu open it takes the menu's place: above a reserved surface, or beside the launcher grid.
+  // Notices stay above the iPhone home indicator: env(safe-area-inset-bottom), read through one hidden probe.
+  // A page, or a test, can supply the inset with --exp-safe-area-bottom on <html>.
+  let safeAreaProbe = null;
+  function safeAreaBottom() {
+    try {
+      if (!safeAreaProbe?.isConnected) {
+        safeAreaProbe = document.createElement('div');
+        safeAreaProbe.dataset.expOwned = '1';
+        safeAreaProbe.setAttribute('aria-hidden', 'true');
+        safeAreaProbe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:0 0 var(--exp-safe-area-bottom,env(safe-area-inset-bottom,0px)) 0';
+        document.documentElement.append(safeAreaProbe);
+      }
+      return Math.max(0, parseFloat(getComputedStyle(safeAreaProbe).paddingBottom) || 0);
+    } catch { return 0; }
+  }
   function placeNotice(host, notice, panel = null) {
     const geometry = surfaceGeometry(host, notice);
     if (!geometry) return null;
@@ -3944,10 +4081,11 @@ const ExtraPotionsCore = (() => {
     const width = notice.offsetWidth || 260;
     const height = notice.offsetHeight || notice.scrollHeight || 72;
     const menu = panel && !panel.hidden && panel.getClientRects().length ? panel.getBoundingClientRect() : null;
+    const floor = innerHeight - safeAreaBottom();
     let right, top;
     if (menu?.width && menu?.height) {
       const beyond = anchorTop ? menu.bottom + 8 : menu.top - height - 8;
-      const fits = anchorTop ? beyond + height <= innerHeight - 8 : beyond >= 8;
+      const fits = anchorTop ? beyond + height <= floor - 8 : beyond >= 8;
       if (fits) {
         right = menu.right;
         top = beyond;
@@ -3975,7 +4113,7 @@ const ExtraPotionsCore = (() => {
       top = anchorTop ? own.bottom + 8 : own.top - height - 8;
     }
     const left = Math.round(Math.max(8, Math.min(innerWidth - width - 8, right - width)));
-    top = Math.round(Math.max(8, Math.min(innerHeight - height - 8, top)));
+    top = Math.round(Math.max(8, Math.min(floor - height - 8, top)));
     notice.style.setProperty('left', left + 'px', 'important');
     notice.style.setProperty('right', 'auto', 'important');
     notice.style.setProperty('top', top + 'px', 'important');
@@ -4396,10 +4534,43 @@ const ExtraPotionsCore = (() => {
     try { if (typeof GM_setValue === 'function') { GM_setValue(key, value); return; } } catch {}
     try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
   }
+  function storageDelete(key) {
+    try { if (typeof GM_deleteValue === 'function') { GM_deleteValue(key); return; } } catch {}
+    try { localStorage.removeItem(key); } catch {}
+  }
+  // Notices already shown, per product: one stored list of change ids, newest last, at most NOTICE_LIST_LIMIT.
+  // Earlier Cores kept one exp:v3:<product>:notice:<change> key per change; those still count as shown, are
+  // folded into the list, and are removed (once per product and page, where the manager can list its values).
+  const NOTICE_LIST_LIMIT = 20;
+  const prunedNoticeProducts = new Set();
+  function readNoticeList(listKey) {
+    const list = storageRead(listKey, []);
+    return Array.isArray(list) ? list.filter(item => typeof item === 'string') : [];
+  }
+  function rememberNotices(listKey, ids) {
+    const list = readNoticeList(listKey).filter(item => !ids.includes(item));
+    storageWrite(listKey, [...list, ...ids].slice(-NOTICE_LIST_LIMIT));
+  }
+  function foldLegacyNotices(product, listKey) {
+    if (prunedNoticeProducts.has(product)) return;
+    prunedNoticeProducts.add(product);
+    const prefix = `exp:v3:${product}:notice:`, keys = new Set();
+    try { if (typeof GM_listValues === 'function') for (const key of GM_listValues()) if (String(key).startsWith(prefix)) keys.add(String(key)); } catch {}
+    try { for (let index = 0; index < localStorage.length; index += 1) { const key = localStorage.key(index); if (key?.startsWith(prefix)) keys.add(key); } } catch {}
+    if (!keys.size) return;
+    rememberNotices(listKey, [...keys].map(key => key.slice(prefix.length)));
+    for (const key of keys) storageDelete(key);
+  }
   function claimNotice(productId, changeId) {
-    const key = `exp:v3:${String(productId || 'product')}:notice:${String(changeId || 'change')}`;
-    if (storageRead(key, false) === true) return false;
-    storageWrite(key, true);
+    const product = String(productId || 'product'), change = String(changeId || 'change');
+    const listKey = `exp:v3:${product}:notices-shown`, legacyKey = `exp:v3:${product}:notice:${change}`;
+    const legacy = storageRead(legacyKey, false) === true;
+    foldLegacyNotices(product, listKey);
+    if (legacy || readNoticeList(listKey).includes(change)) {
+      if (legacy) { rememberNotices(listKey, [change]); storageDelete(legacyKey); }
+      return false;
+    }
+    rememberNotices(listKey, [change]);
     return true;
   }
   function consumeVersionChange(productId, currentVersion, legacyKey = '') {
@@ -4529,6 +4700,30 @@ const ExtraPotionsCore = (() => {
     delete document.documentElement.dataset.expNoticeOwner;
     document.dispatchEvent(new Event('exp-core:notice-released'));
   }
+  // While the pointer or keyboard focus is inside a notice, its auto-hide waits; once neither is, the full
+  // duration starts again. reset() forgets both when the notice hides or reopens (a click that hides it leaves
+  // no pointerleave behind).
+  function holdNoticeWhileInUse(notice, { pause = () => {}, resume = () => {} } = {}) {
+    let pointer = false, focus = false;
+    const held = () => pointer || focus;
+    const set = (kind, value) => {
+      const before = held();
+      if (kind === 'pointer') pointer = value; else focus = value;
+      if (held() && !before) pause(); else if (!held() && before) resume();
+    };
+    const listeners = {
+      pointerenter: () => set('pointer', true),
+      pointerleave: () => set('pointer', false),
+      focusin: () => set('focus', true),
+      focusout: event => { if (!notice.contains(event.relatedTarget)) set('focus', false); },
+    };
+    for (const [type, listener] of Object.entries(listeners)) notice.addEventListener(type, listener);
+    return Object.freeze({
+      held,
+      reset() { pointer = false; focus = false; },
+      destroy() { for (const [type, listener] of Object.entries(listeners)) notice.removeEventListener(type, listener); },
+    });
+  }
   function createMenuNotice(options = {}) {
     const { shadow, panel, notice, versionButton = null } = options;
     const host = options.host || shadow?.host;
@@ -4561,6 +4756,8 @@ const ExtraPotionsCore = (() => {
     const returnFocus=options.returnFocus||versionButton;
     const syncTheme = () => syncNoticeTheme(notice, themeSource);
     function clearTimer() { clearTimeout(timer); timer = 0; }
+    function armTimer() { clearTimer(); if (durationMs && !hold.held()) timer = setTimeout(hide, durationMs); }
+    const hold = holdNoticeWhileInUse(notice, { pause: clearTimer, resume: () => { if (!notice.hidden) armTimer(); } });
     function queueLayout() {
       if (destroyed || frame) return;
       frame = requestAnimationFrame(() => { frame = 0; layout(); });
@@ -4577,6 +4774,7 @@ const ExtraPotionsCore = (() => {
     function retry() { if (waiting && !destroyed) show(); }
     function hide() {
       clearTimer();
+      hold.reset();
       waiting = false;
       const focused=notice.contains(shadow.activeElement);notice.hidden = true;
       returnFocus?.setAttribute('aria-expanded', 'false');
@@ -4588,8 +4786,7 @@ const ExtraPotionsCore = (() => {
       waiting = false;
       notice.hidden = false;
       returnFocus?.setAttribute('aria-expanded', 'true');
-      clearTimer();
-      if (durationMs) timer = setTimeout(hide, durationMs);
+      armTimer();
       queueLayout();
     }
     function toggle() { if (notice.hidden) show(); else hide(); }
@@ -4600,6 +4797,7 @@ const ExtraPotionsCore = (() => {
       if (!menuOpen && !notice.hidden && !takeNoticeTurn(token)) {
         clearTimer();
         notice.hidden = true;
+        hold.reset();
         returnFocus?.setAttribute('aria-expanded', 'false');
         waiting = true;
       }
@@ -4625,6 +4823,7 @@ const ExtraPotionsCore = (() => {
         destroyed = true;
         cancelAnimationFrame(frame);
         clearTimer();
+        hold.destroy();
         resize.disconnect();
         mutation.disconnect();
         notice.removeEventListener('keydown',escape);dismiss.removeEventListener('click', hide);
@@ -4785,6 +4984,7 @@ const ExtraPotionsCore = (() => {
       },
     });
     removers.push(ExpMenuPreferences.bindMenuSize({host,shadow,panel,onLayout:options.onLayout}));
+    removers.push(ExpMenuPreferences.bindMenuResize({host,shadow,panel}));
     menuControllers.set(host, controller);
     return controller;
   }
@@ -4857,7 +5057,7 @@ const ExtraPotionsCore = (() => {
       Object.assign(launcher.style,{top:top+'px',right:right+'px',bottom:'auto',left:'auto',zIndex:open?'2147483647':'2147483600'});
       Object.assign(panel.style,{overflowY:'auto',overflowX:'hidden',overscrollBehavior:'contain',zIndex:open?'2147483647':'2147483599'});
       if (!open) return;
-      placeMenu(host, panel, menuWidth());
+      placeMenu(host, panel, ExpMenuPreferences.menuOpenWidth());
       menuNotices.forEach(notice=>notice.layout());
     }
     let arrangement, resize, mutation;
@@ -5145,7 +5345,7 @@ const ExtraPotionsCore = (() => {
     notice.className = 'update-notice';
     notice.dataset.expUpdateNotice = '1';
     notice.hidden = true;
-    notice.innerHTML = '<button type="button" class="update-dismiss" aria-label="Dismiss Update Notice">×</button><div class="update-head"><div class="update-heading"><div class="update-kicker">What\'s New</div><div class="update-title"></div></div><div class="update-version"></div></div><div class="update-text"></div><ul class="update-list"></ul><div class="update-footer"><a class="update-release" target="_blank" rel="noopener noreferrer">GitHub Release</a><a class="update-action" target="_blank" rel="noopener noreferrer">Install Update</a></div>';
+    notice.innerHTML = '<button type="button" class="update-dismiss" aria-label="Dismiss Update Notice">×</button><div class="update-head"><div class="update-heading"><div class="update-title"></div></div><div class="update-version"></div></div><div class="update-text"></div><ul class="update-list"></ul><div class="update-footer"><a class="update-release" target="_blank" rel="noopener noreferrer">GitHub Release</a><a class="update-action" target="_blank" rel="noopener noreferrer">Install Update</a></div>';
     (shadow.querySelector('.exp-core-theme') || shadow).append(notice);
     const controller = createMenuNotice({
       host,
@@ -5157,7 +5357,6 @@ const ExtraPotionsCore = (() => {
       durationMs: options.durationMs ?? 30000,
     });
     function show(state = {}) {
-      notice.querySelector('.update-kicker').textContent = state.kicker || "What's New";
       notice.querySelector('.update-title').textContent = state.title || '';
       notice.querySelector('.update-version').textContent = state.version ? 'v' + state.version : '';
       notice.querySelector('.update-text').textContent = state.text || '';
@@ -5358,7 +5557,7 @@ const ExtraPotionsCore = (() => {
     return Object.freeze({ lifecycle, diagnostics, updates });
   }
 
-  const api = Object.freeze({...ExtraPotionsTools,setMenuHelp:ExpMenuHelp.setMenuHelp,...ExpMenuPreferences,...ExpSiteColors,normalizeHealth,createHealthControls,createRecoveryGuard,version,sourceVersion,protocol,gridProtocol,reference:CoreFoundation,css:canonicalCss,themes,create,createMenuController,createProduct,menuTemplate:ExpLeanMenu.template,setMenuStatus:ExpLeanMenu.setMenuStatus,createSupportControl,createProductNotice,createLifecycle:()=>createProductLifecycle(api),createProductServices,registerLauncher,setLauncherUpdate,setLauncherProgress,bindLauncherDrag,launcherPlacement,placeMenu,placeNotice,resetLauncherGrid,layout:layoutGrid,replaceMenuContent,createDisclosure,createSystemGrid,isOwnedSheet,menuWidth,cloneSettings,applyTextGradient,injectStyle,applyTheme,applyMatteToggleChrome,applyTwoColumnSettingsGrid,applyContentDrivenMenuLayout,publishMenuPalette,createMenuNotice,takeNoticeTurn,releaseNoticeTurn,createReleaseUpdateChecker,registerFloatingNotice,layoutFloatingNotices,claimNotice,consumeVersionChange,isQuietUpgrade,focusMenuSurface,registerDiagnosticsProduct,registerSuiteProduct,suiteContract,suiteSnapshot,hasProductCapability,capabilityProviders,emitSuiteEvent,publishSuiteState,suiteStateSnapshot,latestSuiteState,subscribeSuiteState,onSuiteEvent,suiteSitePaused,suiteSitePausePersisted,setSuiteSitePaused,pageContext,observeNavigation,navigationObserverState,suiteTrust:SUITE_TRUST,registerPresentationProvider,presentationProviders,suiteHealth,readPresentationState,setPresentationState,clearPresentationState,presentationStateChain,isPresentationSuppressed,presentationPhases:PRESENTATION_PHASES,presentationChannels:PRESENTATION_CHANNELS,observePresentationState,observePage,observePageBatch,pageObserverState,suiteProducts:SUITE_PRODUCTS,suitePriority:SUITE_PRIORITY,productCompatibility:productCompatibilityReport,createCompatibilityControls:createSuiteCompatibilityControls,bindDiagnosticsControls:ExtraPotionsDiagnostics.bindControls,createDiagnosticsReport,downloadDiagnostics,createDiagnosticsControls,mountMenuArrangement:ExpMenuArrangement.mount,mountSubmenuTabs:ExpMenuArrangement.mountTabs,menuCategories:ExpMenuArrangement.categories,categorizeMenuSections:ExpMenuArrangement.describe,createMenuCategoryDisclosure:(label,category,...contents)=>ExpMenuArrangement.createDisclosure({document,label,category,contents}),collapseMenuSubmenus:ExpMenuArrangement.collapseSubmenus,compareVersions:CoreFoundation.compareVersions});
+  const api = Object.freeze({...ExtraPotionsTools,setMenuHelp:ExpMenuHelp.setMenuHelp,...ExpMenuPreferences,...ExpSiteColors,normalizeHealth,createHealthControls,createRecoveryGuard,version,sourceVersion,protocol,gridProtocol,reference:CoreFoundation,css:canonicalCss,themes,create,createMenuController,createProduct,menuTemplate:ExpLeanMenu.template,setMenuStatus:ExpLeanMenu.setMenuStatus,createSupportControl,createProductNotice,createLifecycle:()=>createProductLifecycle(api),createProductServices,registerLauncher,setLauncherUpdate,setLauncherProgress,bindLauncherDrag,launcherPlacement,placeMenu,placeNotice,resetLauncherGrid,layout:layoutGrid,replaceMenuContent,createDisclosure,createSystemGrid,isOwnedSheet,menuWidth,cloneSettings,applyTextGradient,injectStyle,applyTheme,applyMatteToggleChrome,applyTwoColumnSettingsGrid,applyContentDrivenMenuLayout,publishMenuPalette,createMenuNotice,holdNoticeWhileInUse,takeNoticeTurn,releaseNoticeTurn,createReleaseUpdateChecker,registerFloatingNotice,layoutFloatingNotices,claimNotice,consumeVersionChange,isQuietUpgrade,focusMenuSurface,registerDiagnosticsProduct,registerSuiteProduct,suiteContract,suiteSnapshot,hasProductCapability,capabilityProviders,emitSuiteEvent,publishSuiteState,suiteStateSnapshot,latestSuiteState,subscribeSuiteState,onSuiteEvent,suiteSitePaused,suiteSitePausePersisted,setSuiteSitePaused,pageContext,observeNavigation,navigationObserverState,suiteTrust:SUITE_TRUST,registerPresentationProvider,presentationProviders,suiteHealth,readPresentationState,setPresentationState,clearPresentationState,presentationStateChain,isPresentationSuppressed,presentationPhases:PRESENTATION_PHASES,presentationChannels:PRESENTATION_CHANNELS,observePresentationState,observePage,observePageBatch,pageObserverState,suiteProducts:SUITE_PRODUCTS,suitePriority:SUITE_PRIORITY,productCompatibility:productCompatibilityReport,createCompatibilityControls:createSuiteCompatibilityControls,bindDiagnosticsControls:ExtraPotionsDiagnostics.bindControls,createDiagnosticsReport,downloadDiagnostics,createDiagnosticsControls,mountMenuArrangement:ExpMenuArrangement.mount,mountSubmenuTabs:ExpMenuArrangement.mountTabs,menuCategories:ExpMenuArrangement.categories,categorizeMenuSections:ExpMenuArrangement.describe,createMenuCategoryDisclosure:(label,category,...contents)=>ExpMenuArrangement.createDisclosure({document,label,category,contents}),collapseMenuSubmenus:ExpMenuArrangement.collapseSubmenus,compareVersions:CoreFoundation.compareVersions});
   return api;
 })();
   // END EXP CORE
@@ -11709,26 +11908,28 @@ const ExtraPotionsCore = (() => {
   const UPDATE_RELOAD_FALLBACK_MS = 45 * 1000;
   const UPDATE_RELOAD_PENDING_TTL_MS = 2 * 60 * 1000;
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
+  // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.2.6': ["Enable Dropper at the top of Settings pauses Dropper on Twitch and turns it back on.", "Long channel and category names on the progress card end in an ellipsis instead of being cut off.", "Licensed under the MIT License; built on Core 3.18.4."],
-    '4.2.5': ["The Twitch theme uses charcoal with Dropper's purple instead of Slate Blue.", "Built on Core 3.18.3."],
-    '4.2.4': ["Stream switching continues to the next eligible stream when the current one goes offline or raids another channel.", "Channels you open or follow yourself stay protected from switching."],
-    '4.2.3': ["Campaigns whose watch-time Drops are all earned no longer stay in the campaign list.", "Removed hovertips that only repeated a setting's label.", "Built on Core 3.18.2."],
-    '4.2.2': ["Drops are claimed only with the integrity token Twitch's own page uses, since Twitch refused claims made with Dropper's own token.", "A claim Twitch refused is tried again while its inventory still lists the reward as not claimed, up to three attempts."],
-    '4.2.1': ["Twitch pages load faster with Dropper running: its saved campaign list is read once instead of on every check.", "The campaign count matches Twitch's All Campaigns page, and campaigns you have not started count as 0 minutes instead of untimed.", "A claimed Drop counts only once Twitch's inventory shows it claimed, and rewards for a game account that is not linked are listed as needing an account link.", "Daily reward campaigns such as the GTAVI Launch Celebration no longer keep a stream open for a reward already earned today, and a stream page loaded while the window is hidden starts playing."],
-    '4.2.0': ["On Kick, reorder games, include or ignore them, and change stream switching directly in Campaigns.", "Kick claim history shows earned Drops and watch-time cases, with confirmation from your reward inventory.", "The Kick progress card uses credited minutes, and Twitch can find priority streams when campaign details are unavailable.", "Twitch reward campaigns that name a game, such as the GTAVI Launch Celebration, are listed under that game's category with their watch progress."],
-    '4.1.15': ["On desktop Chromium browsers, a stream opened with Mute Opened Streams plays at zero volume instead of muted, so Twitch keeps it playing while its tab is in the background. Twitch's volume slider is left at 1%.", "A stream whose player reads paused stays open, and Twitch's watch credit decides whether it counts.", "Recovery Paused clears by itself after five minutes, without Resume in System.", "Rewards Twitch already marks as earned are counted as earned, and Twitch is asked once more when it holds back the campaign list."],
-    '4.1.7': ["Kick finds an eligible channel from Home or the campaign directory when stream switching is on, and verifies watch credit against the reward counter.", "Twitch can use channel and inventory data for a priority campaign when its reward details are unavailable."],
-    '4.1.6': ["On Kick, visiting Home, Browse or an available Drops campaigns page starts a search for an eligible live channel when stream switching is enabled.","Streams you open yourself stay selected. The activity log identifies searches that opened a stream automatically or from Open Next Stream."],
-    '4.1.5': ["Kick checks credited minutes alongside player movement and starts a fresh comparison when the tab returns.", "Active Kick campaigns can be found before the first credited minute. Daily cases and campaign rewards are tracked separately.", "Twitch can continue priority campaign discovery from channel and inventory data when campaign details are withheld."],
-    '4.1.4': ["When Twitch holds back the campaign list or reward details, Dropper asks once more with a fresh token, as 3.x did.", "Twitch's own error text is kept in the activity log."],
-    '4.1.3': ["The tab you chose for switching stays chosen when the page reloads or the browser restores it.", "Built on Core 3.17.4."],
-    '4.1.2': ["Recovers when Twitch sends no campaign list: a campaign whose reward details never arrive is skipped instead of waited on.", "Playback is read correctly on iPad: a pause you did not make clears as soon as the stream is seen playing.", "Off a stream, the progress card says No Stream Open instead of Finding stream…"],
-    '4.1.1': ["On Kick, the launcher sits in Kick's top bar, like on Twitch.", "On Kick, a stream that goes offline and comes back, or changes game, is checked again within a minute, and at once when you return to the tab.", "Built on Core 3.17.4."],
-    '4.1.0': ["Dropper works on Kick: the card shows your Drops progress in place of the Chat title bar and says whether the stream counts.", "On Kick, Open Next Stream opens a live stream Kick says counts, and Claim on Kick opens Kick's Drops page.", "Kick's daily watch rewards, including the Sunset Reward Case, show today's minutes.", "Built on Core 3.17.3."],
-    '4.0.2': ["The one-line card (Drop Details off) has its own Menu button.", "The Dropper gem is purple throughout. Built on Core 3.17.2."],
-    '4.0.1': ["Release notes show in full in the changelog card.", "Built on Core 3.17.1."],
-    '4.0.0': ["Dropper is rebuilt from the ground up; your settings, priorities and claim history carry over.", "The progress card stays in view in place of the Stream Chat title bar, and the menu opens from its edge like a file cabinet.", "Turn off Drop Details in Look for a one-line card. Hide Chat on the card collapses Twitch chat, and Expand Chat stays in reach.", "Labels are in Title Case. Built on Core 3.17.0."],
+    '4.3.0': ["Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.","Stay on This Stream shows clearly when it is on, and update cards stay open while you use them.","Larger switches on touch screens; built on Core 3.19.0."],
+    '4.2.6': [],
+    '4.2.5': [],
+    '4.2.4': [],
+    '4.2.3': [],
+    '4.2.2': [],
+    '4.2.1': [],
+    '4.2.0': [],
+    '4.1.15': [],
+    '4.1.7': [],
+    '4.1.6': [],
+    '4.1.5': [],
+    '4.1.4': [],
+    '4.1.3': [],
+    '4.1.2': [],
+    '4.1.1': [],
+    '4.1.0': [],
+    '4.0.2': [],
+    '4.0.1': [],
+    '4.0.0': [],
   };
   const UPDATE_NOTICE_TURN = 'dropper:update';
   const SKIP_STREAMER_ARM_MS = 3000;
@@ -11779,6 +11980,7 @@ const ExtraPotionsCore = (() => {
     let launcherGridDelta = 0;
     let siteColors = null;
     let updateNoticeTimer = null;
+    let updateNoticeHold = null;
     let updateNoticeState = null;
     let lastUpdateNoticeVersion = '';
     let updateReloadTimer = null;
@@ -12123,7 +12325,6 @@ const ExtraPotionsCore = (() => {
         .update-notice[hidden] { display:none; }
         .update-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding-right:22px; }
         .update-heading { min-width:0; }
-        .update-kicker { margin-bottom:2px; color:var(--theme-accent2); font-size:var(--exp-font-size-small,11px); font-weight:900; letter-spacing:.08em; text-transform:uppercase; }
         .update-title { font-size:var(--exp-font-size-body,13px); line-height:1.25; font-weight:850; color:var(--theme-text); }
         .update-version {
           flex:none; padding:2px 6px;
@@ -12323,7 +12524,6 @@ const ExtraPotionsCore = (() => {
         .status-check-value[data-tone="good"] { color:color-mix(in srgb,#1f9d55 72%,var(--theme-text)); }
         .status-check-value[data-tone="warn"] { color:color-mix(in srgb,#c77700 72%,var(--theme-text)); }
         .status-check-value[data-tone="bad"] { color:color-mix(in srgb,#d0222d 62%,var(--theme-text)); }
-        #tdh-stream-lock[aria-pressed="true"] { border-color:color-mix(in srgb,var(--theme-accent) 72%,var(--theme-line)); background:color-mix(in srgb,var(--theme-panel) 76%,var(--theme-accent) 24%); }
         .campaign-priority-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:4px; color:var(--theme-text); font-size:var(--exp-font-size-small,11px); }
         #tdh-open-campaigns .campaign-priority-position { width:auto; min-width:72px; max-width:100%; min-height:36px !important; border-radius:5px; border-color:var(--theme-muted) !important; background:var(--theme-panel) !important; }
         #tdh-open-campaigns .campaign-priority-position:focus-visible { outline:2px solid var(--theme-focus) !important; outline-offset:2px; }
@@ -12657,7 +12857,6 @@ const ExtraPotionsCore = (() => {
               <button type="button" class="update-dismiss" id="tdh-update-dismiss" aria-label="Dismiss Update Notice">×</button>
               <div class="update-head">
                 <div class="update-heading">
-                  <div class="update-kicker" id="tdh-update-kicker">What's New</div>
                   <div class="update-title" id="tdh-update-title"></div>
                 </div>
                 <div class="update-version" id="tdh-update-version"></div>
@@ -12836,6 +13035,11 @@ const ExtraPotionsCore = (() => {
       addEventListener('pagehide', restoreChatProgressSlot);
       const updateNotice = shadow.getElementById("tdh-update-notice");
       updateNotice?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();hideUpdateNotice();}});
+      // The card's auto-hide waits while the pointer or focus is inside it (Core's notice rule).
+      if (updateNotice) updateNoticeHold = ExtraPotionsCore.holdNoticeWhileInUse?.(updateNotice, {
+        pause: () => { clearTimeout(updateNoticeTimer); updateNoticeTimer = null; },
+        resume: () => { if (!updateNotice.hidden) armUpdateNoticeTimer(); },
+      }) || null;
       if (updateNotice) {
         updateNotice.dataset.placement = "menu";
         delete updateNotice.dataset.expFloatingNotice;
@@ -13025,7 +13229,8 @@ const ExtraPotionsCore = (() => {
       const launcherHeight = tab ? placement.height : launcherWidth;
       const rowHeight = pageCardShown ? Math.max(112, progressCard.offsetHeight || 112) : launcherHeight;
       const panelWidth = ExtraPotionsCore.menuWidth();
-      const menuPanelWidth = Math.min(panelWidth, Math.max(0, window.innerWidth - 24));
+      // The open menu may be wider than Menu Size after a drag; the closed card row keeps the Menu Size width.
+      const menuPanelWidth = Math.min(ExtraPotionsCore.menuOpenWidth?.() ?? panelWidth, Math.max(0, window.innerWidth - 24));
       const rowGap = pageCardShown ? 8 : 0;
       const rowWidth = pageCardShown ? panelWidth + rowGap + launcherWidth : launcherWidth;
 
@@ -13128,13 +13333,16 @@ const ExtraPotionsCore = (() => {
     // Returns the menu's top, or null when the card is not showing (Core's own placement then stands).
     function attachMenuToCard(card) {
       const box = card?.getBoundingClientRect();
-      if (!box || !box.width || !box.height) { delete ui.dock.dataset.cabinet; delete card?.dataset.cabinet; return null; }
+      if (!box || !box.width || !box.height) { delete ui.dock.dataset.cabinet; delete card?.dataset.cabinet; ui.dock.removeAttribute('data-exp-menu-fixed-width'); return null; }
       let below = card.dataset.chatDocked === 'true' || ui.cluster.dataset.launcherAnchor === 'top' || box.top + box.height / 2 < innerHeight / 2;
       // A short window can leave almost nothing on the usual side: take the roomier side instead.
       const roomBelow = innerHeight - box.bottom - 8, roomAbove = box.top - 8;
       if ((below ? roomBelow : roomAbove) < 160 && (below ? roomAbove : roomBelow) > (below ? roomBelow : roomAbove)) below = !below;
       const side = below ? 'below' : 'above';
       card.dataset.cabinet = side; ui.dock.dataset.cabinet = side;
+      // Only the open compact card widens to the open-menu width; otherwise the card sets the width and Core hides
+      // the menu's resize grip, which could not change it.
+      ui.dock.toggleAttribute('data-exp-menu-fixed-width', !(card.dataset.presentation === 'compact-card' && card.dataset.chatDocked !== 'true'));
       const room = Math.max(0, below ? innerHeight - box.bottom - 8 : box.top - 8);
       ui.dock.style.setProperty('width', `${Math.round(box.width)}px`, 'important');
       ui.dock.style.setProperty('right', `${Math.round(innerWidth - box.right)}px`, 'important');
@@ -13193,6 +13401,7 @@ const ExtraPotionsCore = (() => {
           const s = updateNoticeState;
           clearTimeout(updateNoticeTimer);
           updateCard.hidden = true;
+          updateNoticeHold?.reset();
           waitingUpdateNotice = [s.title, s.text, s.actionText, s.action, { ...s }];
         }
         clearSkipStreamerArm("menu-closed");
@@ -13295,7 +13504,7 @@ const ExtraPotionsCore = (() => {
       delete card.dataset.expanded;delete card.dataset.chatCollapsed;
       card.dataset.collapsed='false';
       card.classList.toggle('is-expanded',Boolean(railOpen||settings.dropDetails));
-      if(!railOpen){delete card.dataset.cabinet;delete ui.dock.dataset.cabinet;}
+      if(!railOpen){delete card.dataset.cabinet;delete ui.dock.dataset.cabinet;ui.dock.removeAttribute('data-exp-menu-fixed-width');}
       const toggle=ui.shadow.getElementById('tdh-strip-toggle');
       toggle.textContent=railOpen?'Close Dropper Menu':'Open Dropper Menu';
       toggle.setAttribute('aria-label',toggle.textContent);
@@ -13515,7 +13724,6 @@ const ExtraPotionsCore = (() => {
         "",
         null,
         {
-          kicker: "Current Version",
           version: APP_VERSION,
           details: RELEASE_NOTES[APP_VERSION] || [],
           releaseUrl: RELEASES_URL,
@@ -13557,7 +13765,6 @@ const ExtraPotionsCore = (() => {
         text,
         actionText,
         action,
-        kicker: options.kicker || "What's New",
         version: options.version || APP_VERSION,
         details,
         releaseUrl: options.releaseUrl || RELEASES_URL,
@@ -13575,7 +13782,6 @@ const ExtraPotionsCore = (() => {
       placeUpdateNotice();
       const notice = ui.shadow.getElementById("tdh-update-notice");
       const list = ui.shadow.getElementById("tdh-update-list");
-      ui.shadow.getElementById("tdh-update-kicker").textContent = state.kicker;
       ui.shadow.getElementById("tdh-update-title").textContent = title;
       ui.shadow.getElementById("tdh-update-version").textContent = state.version ? `v${state.version}` : "";
       ui.shadow.getElementById("tdh-update-text").textContent = text || "";
@@ -13616,14 +13822,23 @@ const ExtraPotionsCore = (() => {
       updateNoticeState = state;
       requestAnimationFrame(() => { layoutChrome(); });
 
+      armUpdateNoticeTimer();
+    }
+
+    function armUpdateNoticeTimer() {
+      clearTimeout(updateNoticeTimer);
+      updateNoticeTimer = null;
+      if (updateNoticeHold?.held()) return;
       updateNoticeTimer = setTimeout(() => {
-        if (!notice.hidden) hideUpdateNotice();
+        const notice = ui?.shadow?.getElementById("tdh-update-notice");
+        if (notice && !notice.hidden) hideUpdateNotice();
       }, UPDATE_NOTICE_DURATION_MS);
     }
 
     function hideUpdateNotice() {
       clearTimeout(updateNoticeTimer);
       updateNoticeTimer = null;
+      updateNoticeHold?.reset();
       const notice = ui?.shadow?.getElementById("tdh-update-notice");
       if (notice) {const focused=notice.contains(ui.shadow.activeElement);notice.hidden = true;if(focused)ui.shadow.getElementById("tdh-header-version")?.focus({preventScroll:true});}
       updateNoticeState = null;
@@ -13668,7 +13883,6 @@ const ExtraPotionsCore = (() => {
         "Install Update",
         () => beginUpdateInstall(version),
         {
-          kicker: "Update Available",
           version,
           details: details.length ? details.slice(0, 4) : [
             "A newer Dropper build is available.",
@@ -13716,7 +13930,7 @@ const ExtraPotionsCore = (() => {
           `Updated from v${previous} to v${APP_VERSION}.`,
           "",
           null,
-          { kicker: "Update Complete", version: APP_VERSION, details: RELEASE_NOTES[APP_VERSION] || [], placement: "menu" },
+          { version: APP_VERSION, details: RELEASE_NOTES[APP_VERSION] || [], placement: "menu" },
         );
       }
       try { localStorage.setItem(LAST_VERSION_KEY, APP_VERSION); } catch (_) {}
@@ -14437,7 +14651,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.2.6';
+  const APP_VERSION = '4.3.0';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;

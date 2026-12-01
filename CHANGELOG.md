@@ -1,3 +1,9 @@
+## 4.3.0 — 2026-12-01
+
+- Drag the menu's left edge to set its width; double-click the edge, or choose a Menu Size, to go back.
+- Stay on This Stream shows clearly when it is on, and update cards stay open while you use them.
+- Larger switches on touch screens; built on Core 3.19.0.
+
 ## 4.2.6 — 2026-11-30
 
 - Enable Dropper at the top of Settings pauses Dropper on Twitch and turns it back on.
