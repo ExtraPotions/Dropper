@@ -1,3 +1,9 @@
+## 4.3.2 — 2026-12-02
+
+- Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.
+- That page is visited at most every 30 minutes, only while earning on a stream Dropper chose, and the same stream is opened again afterwards.
+- Finished rewards behind them are no longer skipped.
+
 ## 4.3.1 — 2026-12-01
 
 - Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.
