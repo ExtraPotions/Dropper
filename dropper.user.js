@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.1
+// @version      4.3.2
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.","Built on Core 3.19.1."]
+// Dropper notes: ["Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.","That page is visited at most every 30 minutes, only while earning on a stream Dropper chose, and the same stream is opened again afterwards.","Finished rewards behind them are no longer skipped."]
 
 
 // Dropper Manager Metadata
@@ -5681,6 +5681,7 @@ const ExtraPotionsCore = (() => {
     ['recoverySnapshot', 'dropper-recovery-snapshot-v1', 'session', 'account', 'unused'],
     ['controller', 'dropper-controller-v4', 'session', 'account', 'new'],
     ['switchingTab', 'dropper-switching-tab-v1', 'session', 'account', 'new'],
+    ['claimDetour', 'dropper-claim-detour-v1', 'session', 'account', 'new'],
   ].map(([name, key, area, scope, use]) => Object.freeze({ name, key, area, scope, use })));
   const KEY = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.key])));
   const KEY_SCOPE = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.scope])));
@@ -6514,7 +6515,9 @@ const ExtraPotionsCore = (() => {
         // A claim refused on Twitch's integrity check is opened again too, within the same three attempts.
         const answered = ['confirmed', 'already-claimed'].includes(record?.outcome) && record.evidence !== 'inventory';
         const refused = record?.outcome === 'blocked' && record.evidence === 'integrity' && record.attempts < 3;
-        if (!answered && !refused) return null;
+        // A press of Twitch's own Claim button (key ending ":page") that went unconfirmed: pressed again, within three.
+        const pressed = String(record?.key || '').endsWith(':page') && record.outcome === 'unconfirmed' && record.attempts < 3;
+        if (!answered && !refused && !pressed) return null;
         return persist({ ...record, outcome: 'retryable', evidence: 'inventory', nextAttemptAt: 0 });
       }
       function snapshot() { expire(); return [...records.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(record => ({ ...record })); }
@@ -6845,6 +6848,8 @@ const ExtraPotionsCore = (() => {
         if (a.campaignKey !== b.campaignKey) return a.campaignKey.localeCompare(b.campaignKey);
         return a.dropOrder - b.dropOrder;
       });
+      // Infinity: every candidate (the inventory sweep sorts them all before cutting its own lists).
+      if (limit === Infinity) return candidates;
       const max = Math.max(0, Math.min(10, Number(limit) || 0));
       return max ? candidates.slice(0, max) : [];
     }
@@ -7786,6 +7791,7 @@ const ExtraPotionsCore = (() => {
     'site-paused': 'Paused on this site', 'protected-channel': 'Protected channel', 'stream-locked': 'Staying on this stream',
     'viewer-paused': 'Playback paused', 'manual-stream': 'Your stream is selected', 'switching-off': 'Automatic stream switching is off',
     'recovery-paused': 'Recovery paused · Resume from System', 'browsing-tab': 'Automatic switching is off in this tab', 'earning-now': 'Current stream is earning',
+    'inventory-page': 'Inventory open · Earning resumes in a minute',
   });
   const TRUSTED_TWITCH = /^https:\/\/(?:www\.)?twitch\.tv\//i;
 
@@ -7801,7 +7807,7 @@ const ExtraPotionsCore = (() => {
 
   function createController({
     store, campaigns, data, page, intent, settings = () => store.settings(), navigate, requestPoll = () => {}, inCharge = () => true,
-    sitePaused = () => false, switchingTab = () => true, manualLock = () => null, slugFor = target => target?.gameSlug || '', now = Date.now, random = Math.random, log = () => {},
+    sitePaused = () => false, switchingTab = () => true, manualLock = () => null, held = () => false, pageHold = () => '', slugFor = target => target?.gameSlug || '', now = Date.now, random = Math.random, log = () => {},
   } = {}) {
     let status = '';
     // The last earning-health diagnosis, for the card label (not saved).
@@ -7896,6 +7902,8 @@ const ExtraPotionsCore = (() => {
     function holdReason(reason = '') {
       if (sitePaused()) return 'site-paused';
       if (!switchingTab()) return 'browsing-tab';
+      // The viewer's own look at Twitch's inventory page, for a minute; the inventory visit's own way back is not held.
+      if (!/^claim-detour/.test(reason)) { const page = pageHold(); if (page) return page; }
       const channel = login();
       if (channel && (settings().protectedChannels || []).map(lower).includes(channel)) return 'protected-channel';
       if (reason === 'campaign-order-changed' && settings().switchPolicy === 'stopped-earning' && earningConfirmed()) return 'earning-now';
@@ -7926,7 +7934,7 @@ const ExtraPotionsCore = (() => {
       return { events: all.filter(time => time > at - CONTROLLER_TIMING.recoveryWindow).slice(-3), suspended, lifted: stopped && !suspended };
     }
     function recoveryAllows(reason, session, at) {
-      if (/manual|update-install/i.test(reason)) return true;
+      if (/manual|update-install|claim-detour/i.test(reason)) return true;
       const loop = recoveryState(at);
       if (loop.suspended) return false;
       if (!/recover|retry|fallback|restart|stall/i.test(reason) && !(session.failed || []).length) return true;
@@ -7979,6 +7987,33 @@ const ExtraPotionsCore = (() => {
       write({ ...session, guard: { events: [...events, at], blockedUntil: 0 }, flight: { target: locationKeyOf(url), reason, expiresAt: at + CONTROLLER_TIMING.inFlight } });
       log('navigation', 'Automatic Twitch navigation', { reason, to: url });
       navigate(url, reason);
+      return true;
+    }
+
+    // A visit to Twitch's inventory for its Claim button (claims.inventoryDetour): only from a stream this tab is
+    // earning on, and through move(), so the viewer's holds, the stream lock, protected channels and the reload guard
+    // all apply. On the way back the stream is verified again, with the timers it had before the visit cleared.
+    function visit(url, reason = 'claim-detour') {
+      const session = read();
+      if (!settings().findNextStream || session.state !== CONTROLLER_STATES.EARNING || !session.stream || lower(session.stream) !== login()) return false;
+      return move(url, reason);
+    }
+    // The way back from the inventory page: through move() as well, so turning switching off, the viewer's hold, or
+    // Dropper S standing down for another device (a pause) keeps the tab where it is.
+    function returnFromVisit(url) {
+      if (!settings().findNextStream) return false;
+      return move(url, 'claim-detour-return');
+    }
+    function afterVisit() {
+      const session = read(), at = now();
+      if (![CONTROLLER_STATES.EARNING, CONTROLLER_STATES.VERIFY].includes(session.state) || !session.stream || lower(session.stream) !== login()) return false;
+      // The proof from before the visit does not carry over: Twitch's session match and credit are taken afresh.
+      const evidence = { ...(session.evidence || {}), gqlSessionDropMatched: false, gqlSessionCampaignMatched: false, gqlSessionMatched: false, gqlSessionIdentityLevel: '',
+        campaignVerified: false, creditedProgressVerified: false, verifiedAt: 0 };
+      go(CONTROLLER_STATES.VERIFY, {
+        baseline: baselineOf(session.target), deadlineAt: at + CONTROLLER_TIMING.verify, verification: null, flight: null, evidence, finalPollFor: '',
+        offlineSince: 0, mismatchSince: 0, recovery: { stage: 0, startedAt: 0, lastCheckAt: 0 },
+      }, "Back from Twitch's inventory · rechecking the stream");
       return true;
     }
 
@@ -8421,6 +8456,8 @@ const ExtraPotionsCore = (() => {
       const loop = recoveryState(at);
       if (loop.suspended) { setStatus(HOLD_TEXT['recovery-paused']); return false; }
       if (!inCharge()) return false;
+      // A visit to Twitch's inventory for its Claim button (claims.inventoryDetour) holds routing until it ends.
+      if (held()) return false;
       if (loop.lifted) { store.session.set('recoveryLoop', { events: [], suspended: false }); log('recovery-resumed', 'Recovery resumed after the five-minute wait'); }
       let session = read();
       if (!settings().findNextStream) {
@@ -8548,7 +8585,7 @@ const ExtraPotionsCore = (() => {
 
     function diagnosisCode(code) { diagnosis = cleanText(code); }
     const snapshot = () => { const session = read(); return { ...session, status, diagnosis: session.state === CONTROLLER_STATES.EARNING ? diagnosis : '', recoveryLoop: recoveryState() }; };
-    return Object.freeze({ tick, observe, nextGame, skipStream, clearSkipped, reorder, resumeRecovery, earningConfirmed, snapshot, status: () => status });
+    return Object.freeze({ tick, observe, nextGame, skipStream, clearSkipped, reorder, resumeRecovery, earningConfirmed, visit, returnFromVisit, afterVisit, snapshot, status: () => status });
   }
 
   function gqlOfflineConfirmed(session, at) {
@@ -10219,6 +10256,10 @@ const ExtraPotionsCore = (() => {
   const BONUS_CONFIRM_SETTLE_MS = 3000;
   const CLAIM_RETRY_INTERVAL_MS = 30 * 1000;
   const INVENTORY_CLAIM_SWEEP_LIMIT = 3;
+  // Every finished reward is sorted (requested, or Twitch's Claim button) before any list is cut, so the ones only the
+  // button takes never hide a reward the request can claim. A visit looks for at most this many campaigns, taking
+  // turns through the waiting ones from visit to visit.
+  const INVENTORY_VISIT_CAMPAIGNS = 50;
   // Twitch's inventory can lag a claim briefly; after this it is taken as the answer.
   const CLAIM_REOPEN_AFTER_MS = 10 * 60 * 1000;
   const TWITCH_DOM_SELECTORS = Object.freeze({
@@ -10232,6 +10273,12 @@ const ExtraPotionsCore = (() => {
     rewardPresentation: '[role="progressbar"],[data-test-selector*="RewardPresentation"]',
   });
   const INVENTORY_URL = 'https://www.twitch.tv/drops/inventory';
+  // The inventory visit for Twitch's own Claim button: how often, how long the page may take to show, how long it
+  // stays at least (the claim step needs a moment) and at most.
+  const DETOUR_EVERY_MS = 30 * 60 * 1000;
+  const DETOUR_ARRIVE_MS = 30 * 1000;
+  const DETOUR_SETTLE_MS = 15 * 1000;
+  const DETOUR_MAX_MS = 3 * 60 * 1000;
 
   function createClaimsRunner({ store, session = sessionStorage, local = localStorage, twitch, page, intent, tabs, settings: readSettings, target = () => null, inventory: readInventory = () => [], onConfirmed = () => {}, onChange = () => {}, requestPoll = () => {}, sitePaused = () => false, log = () => {} } = {}) {
     // 3.x's names, so the carried-over code reads as it did.
@@ -10374,7 +10421,7 @@ const ExtraPotionsCore = (() => {
         const drop = (campaign?.timeBasedDrops || campaign?.drops || []).find(item => String(item.id || '') === record.rewardId);
         if (['pending', 'unconfirmed', 'retryable', 'blocked'].includes(record.outcome)) {
           if (drop?.self?.isClaimed === true) { recordClaimOutcome(ledger, record, 'confirmed', 'inventory'); continue; }
-          if (!(record.outcome === 'blocked' && record.evidence === 'integrity')) continue;
+          if (!(record.outcome === 'blocked' && record.evidence === 'integrity') && !(record.key.endsWith(':page') && record.outcome === 'unconfirmed')) continue;
         }
         // A claim Twitch answered with success, while its inventory still lists the earned reward as not claimed.
         const earned = drop?.self?.isClaimed === false && Number(drop?.requiredMinutesWatched) > 0 && Number(drop?.self?.currentMinutesWatched) >= Number(drop.requiredMinutesWatched);
@@ -10473,13 +10520,20 @@ const ExtraPotionsCore = (() => {
       const identity = claimTargetIdentity(button, group);
       const key = identity.anonymous || claimRecordKey(identity);
       if (!key) return false;
+      // Twitch's own button on the inventory page is a separate attempt from the claim request for the same reward
+      // (whose record may be finished: that is why the reward waits for this button), under the same reward lock.
+      const recordKey = !identity.anonymous && group.id === 'inventory-drop' ? `${key}:page` : key;
       if (identity.anonymous && (Date.now() - lastAnonymousAttemptAt[group.kind] < 1500 || Date.now() < anonymousClaimBackoff[group.kind].until)) return false;
       void withClaimLock(key, context, async () => {
         if (!isSafeClaimTarget(button, group)) return false;
         if (identity.anonymous && (Date.now() - lastAnonymousAttemptAt[group.kind] < 1500 || Date.now() < anonymousClaimBackoff[group.kind].until)) return false;
         const ledger = claimLedger();
+        // The claim request for the same reward is still out: its answer comes first. A button that names no reward
+        // could be that one, so it waits for any request still out.
+        if (recordKey !== key && ledger.snapshot().some(record => record.key === key && record.outcome === 'pending')) return false;
+        if (identity.anonymous && group.kind === 'drop' && ledger.snapshot().some(record => record.kind === 'drop' && record.outcome === 'pending' && record.evidence !== 'page-control')) return false;
         const attempt = ledger.begin({
-          key, rewardId: identity.id || '', campaignId: identity.campaignId || identity.campaignKey || '',
+          key: recordKey, rewardId: identity.id || '', campaignId: identity.campaignId || identity.campaignKey || '',
           rewardName: group.kind === 'bonus' ? 'Bonus chest' : cleanText(identity.name || currentDrop()?.name || 'Drop'),
           game: cleanText(identity.game || currentDrop()?.game || ''), kind: group.kind, evidence: 'page-control'
         });
@@ -10550,7 +10604,7 @@ const ExtraPotionsCore = (() => {
             claimHealth[group.id].matchCount = Number(claimHealth[group.id].matchCount || 0) + candidates.size;
             claimHealth[group.id].consecutiveNoMatch = 0;
           }
-          for (const button of candidates) if (queuePageClaim(button, group)) queued += 1;
+          for (const button of candidates) if ((group.id !== 'inventory-drop' || detourAllows(button)) && queuePageClaim(button, group)) queued += 1;
         } catch (_) { claimHealth[group.id].state = 'detection-failed'; claimHealth[group.id].lastFailureAt = Date.now(); }
       }
       renderClaimHistory();
@@ -10611,7 +10665,8 @@ const ExtraPotionsCore = (() => {
       const sweep = inventoryClaimSweepState || {};
       if (sweep.reason === 'claimed') parts.push(`Inventory sweep: ${Number(sweep.confirmed || 0)} claimed`);
       else if (sweep.reason === 'none-ready') parts.push('Inventory sweep: none ready');
-      else if (sweep.reason === 'link-required') parts.push(`Inventory sweep: ${sweep.linkRequired.length} need account link`);
+      else if (sweep.reason === 'page-claim') parts.push(`Inventory sweep: ${sweep.pageClaims.length} wait for Twitch's Claim button`);
+      else if (sweep.reason === 'page-spent') parts.push(`Inventory sweep: ${sweep.pageSpent.length} to claim on Twitch's inventory page`);
       else if (sweep.reason === 'inventory-unavailable') parts.push('Inventory sweep: unavailable');
       else if (sweep.reason === 'secondary-tab') parts.push('Inventory sweep: managed by another tab');
       else if (sweep.reason === 'disabled') parts.push('Inventory sweep: disabled');
@@ -10642,6 +10697,8 @@ const ExtraPotionsCore = (() => {
           // An unidentified page attempt must settle before a second path sends
           // a mutation for a possibly identical reward.
           if (ledger.snapshot().some(record => record.kind === 'drop' && !record.rewardId && record.outcome === 'pending')) return false;
+          // Twitch's own button was pressed for this reward: the inventory, not a second submission, settles it.
+          if (ledger.snapshot().some(record => record.key === `${key}:page` && record.outcome !== 'discarded')) return false;
           const attempt = ledger.begin({
             key, rewardId: drop.id || '', campaignId: drop.campaignId || drop.campaignKey || '',
             rewardName: cleanText(drop.name || drop.benefitEdges?.[0]?.benefit?.name || 'Drop'),
@@ -10678,16 +10735,37 @@ const ExtraPotionsCore = (() => {
     }
 
     async function sweepClaimReadyInventory(campaigns, source = 'inventory') {
-      const state = { at: Date.now(), source, candidates: 0, selected: 0, confirmed: 0, linkRequired: [], reason: '' };
+      const state = { at: Date.now(), source, candidates: 0, selected: 0, confirmed: 0, linkRequired: [], pageClaims: [], pageSpent: [], reason: '' };
       if (!settings.claimDrops) { state.reason = 'disabled'; inventoryClaimSweepState = state; return 0; }
       if (storageAccountLogin() === 'signed-out') { state.reason = 'signed-out'; inventoryClaimSweepState = state; return 0; }
       if (!isAutoRoutingController()) { state.reason = 'secondary-tab'; inventoryClaimSweepState = state; return 0; }
-      const ready = DropperActiveViewing.inventoryClaimCandidates(campaigns, { limit: 10, excludeRewardId: currentDrop()?.id || '' });
-      // A claim for an unlinked game account is not sent: Twitch answers success and keeps the reward unclaimed.
-      state.linkRequired = ready.filter(drop => drop.linkRequired).map(drop => ({ name: drop.name, game: drop.game }));
-      const candidates = ready.filter(drop => !drop.linkRequired).slice(0, INVENTORY_CLAIM_SWEEP_LIMIT);
+      const ready = DropperActiveViewing.inventoryClaimCandidates(campaigns, { limit: Infinity, excludeRewardId: currentDrop()?.id || '' });
+      // Twitch answers the claim request for a game account it lists as not connected with success and keeps the
+      // reward unclaimed, though its own Claim button on the inventory page hands it over (2026-12-02). Those, and
+      // finished rewards the request has given up on, wait for that button (inventoryDetour); the rest are requested.
+      const records = claimLedger().snapshot();
+      const route = drop => {
+        const prior = records.find(record => record.key === claimRecordKey(drop));
+        // Twitch's button was pressed for it already: the request is not sent besides; after three presses Twitch did
+        // not honour, the button is not visited for it either.
+        const page = records.find(record => record.key === `${claimRecordKey(drop)}:page` && record.outcome !== 'discarded');
+        if (page) return page.attempts >= 3 && page.outcome !== 'pending' && page.outcome !== 'retryable' ? 'spent' : 'done';
+        if (!prior) return 'open';
+        if (prior.outcome === 'pending') return 'busy';
+        if (prior.outcome === 'retryable' && prior.attempts < 3) return Date.now() >= prior.nextAttemptAt ? 'open' : 'busy';
+        return 'done';
+      };
+      const named = drop => ({ id: drop.id, name: drop.name, game: drop.game, campaign: drop.campaign, campaignId: drop.campaignId });
+      // Three visits it stayed unclaimed through (whatever its buttons looked like): left for the viewer to claim.
+      const visits = detourState().visits || {};
+      const page = ready.filter(drop => { const how = route(drop); return drop.linkRequired || how === 'done' || how === 'spent'; });
+      const spent = drop => route(drop) === 'spent' || (Number(visits[visitKey(drop)]) || 0) >= DETOUR_VISITS_PER_REWARD;
+      state.pageClaims = page.filter(drop => !spent(drop)).map(named);
+      state.pageSpent = page.filter(spent).map(named);
+      state.linkRequired = ready.filter(drop => drop.linkRequired).map(named);
+      const candidates = ready.filter(drop => !drop.linkRequired && route(drop) === 'open').slice(0, INVENTORY_CLAIM_SWEEP_LIMIT);
       state.candidates = candidates.length;
-      if (!candidates.length) { state.reason = state.linkRequired.length ? 'link-required' : 'none-ready'; inventoryClaimSweepState = state; logInventorySweep(state); return 0; }
+      if (!candidates.length) { state.reason = state.pageClaims.length ? 'page-claim' : state.pageSpent.length ? 'page-spent' : 'none-ready'; inventoryClaimSweepState = state; logInventorySweep(state); return 0; }
       for (const drop of candidates) {
         if (storageAccountLogin() === 'signed-out' || !isAutoRoutingController()) { state.reason = 'context-changed'; break; }
         state.selected += 1;
@@ -10702,21 +10780,27 @@ const ExtraPotionsCore = (() => {
     }
 
     // Logged when the sweep's outcome changes, not on every inventory poll.
-    let lastSweepChecked = '', lastSweepLinks = '[]';
+    let lastSweepChecked = '', lastSweepLinks = '[]', lastSweepSpent = '[]';
     function logInventorySweep(state) {
       const checked = JSON.stringify([state.selected, state.confirmed]);
-      const links = JSON.stringify(state.linkRequired);
+      const links = JSON.stringify(state.pageClaims.map(drop => drop.id || drop.name));
       if (state.selected && checked !== lastSweepChecked) {
         logActivity('inventory-claim-sweep', `Checked ${state.selected} completed inventory reward${state.selected === 1 ? '' : 's'} · ${state.confirmed} claimed`, {
           source: state.source, candidates: state.candidates, selected: state.selected, confirmed: state.confirmed, limit: INVENTORY_CLAIM_SWEEP_LIMIT,
         });
       }
       lastSweepChecked = state.selected ? checked : '';
-      if (state.linkRequired.length && links !== lastSweepLinks) {
-        const names = state.linkRequired.map(drop => drop.game ? `${drop.name} (${drop.game})` : drop.name).join(', ').slice(0, 240);
-        logActivity('inventory-claim-sweep', `Account link required to claim ${names}`, { source: state.source, linkRequired: state.linkRequired.length });
+      if (state.pageClaims.length && links !== lastSweepLinks) {
+        const names = state.pageClaims.map(drop => drop.game ? `${drop.name} (${drop.game})` : drop.name).join(', ').slice(0, 240);
+        logActivity('inventory-claim-sweep', `Waiting for Twitch's Claim button: ${names}`, { source: state.source, pageClaims: state.pageClaims.length, linkRequired: state.linkRequired.length });
       }
       lastSweepLinks = links;
+      const spent = JSON.stringify((state.pageSpent || []).map(drop => drop.id || drop.name));
+      if (state.pageSpent?.length && spent !== lastSweepSpent) {
+        const names = state.pageSpent.map(drop => drop.game ? `${drop.name} (${drop.game})` : drop.name).join(', ').slice(0, 240);
+        logActivity('inventory-claim-sweep', `Claim on Twitch's inventory page: ${names}`, { source: state.source, pageSpent: state.pageSpent.length });
+      }
+      lastSweepSpent = spent;
     }
 
     function queueInventoryClaimSweep(campaigns, source = 'inventory') {
@@ -10826,6 +10910,128 @@ const ExtraPotionsCore = (() => {
       });
     }
 
+    // Finished rewards only Twitch's own Claim button hands over (pageClaims): the tab in charge, while it earns on a
+    // stream Dropper chose, visits the inventory page (the controller makes the move, under its own holds and guards),
+    // where the inventory claim step presses the buttons of the waiting campaigns, and goes back to that stream. At
+    // most every 30 minutes. The controller holds from leaving until the stream is back, then rechecks it.
+    const DETOUR_KEY = 'claimDetour';
+    const DETOUR_VISITS_PER_REWARD = 3;
+    const visitKey = drop => cleanText(drop?.id || `${drop?.campaignId || drop?.campaign || ''}:${drop?.name || ''}`).toLowerCase();
+    const CHANNEL = /^[a-z0-9_]{1,25}$/;
+    function detourState() { const saved = store.session.get(DETOUR_KEY, null); return saved && typeof saved === 'object' ? saved : {}; }
+    // During a visit only the waiting campaigns' sections of the page count, so another Claim button there cannot
+    // spend the visit.
+    const normal = value => cleanText(value).replace(/\s+/g, ' ').toLowerCase();
+    const leaves = node => [...node.querySelectorAll('*')].filter(leaf => !leaf.children?.length).map(leaf => normal(leaf.textContent)).filter(Boolean);
+    // The campaign a section of the inventory page belongs to: a link carrying exactly its ID (a path part or a query
+    // value), or an element whose whole text is exactly its name.
+    function sectionIs(card, campaign) {
+      const id = normal(campaign.campaignId), name = normal(campaign.campaign);
+      if (id && [...card.querySelectorAll('a[href]')].some(link => {
+        try { const url = new URL(link.getAttribute('href'), 'https://www.twitch.tv'); return url.pathname.split('/').some(part => normal(part) === id) || [...url.searchParams.values()].some(value => normal(value) === id); } catch (_) { return false; }
+      })) return true;
+      return Boolean(name && leaves(card).includes(name));
+    }
+    // During a visit only the buttons of the rewards it came for count: by the reward ID a button carries, or else by
+    // the nearest part of its section that names a reward, which must be one of those and not one left to the viewer.
+    function detourAllows(button) {
+      const saved = detourState();
+      if (!saved.active) return true;
+      const card = button?.closest?.(TWITCH_DOM_SELECTORS.inventoryCard);
+      if (!card) return false;
+      const rewards = (Array.isArray(saved.rewards) ? saved.rewards : []).filter(item => sectionIs(card, item));
+      if (!rewards.length) return false;
+      const rewardId = cleanText(button.closest?.('[data-drop-id]')?.getAttribute?.('data-drop-id'));
+      if (rewardId) return rewards.some(item => item.id === rewardId);
+      const wanted = new Set(rewards.map(item => normal(item.name)).filter(Boolean));
+      const left = new Set((Array.isArray(saved.skip) ? saved.skip : []).filter(item => sectionIs(card, item)).map(item => normal(item.name)).filter(Boolean));
+      for (let node = button.parentElement; node; node = node.parentElement) {
+        const texts = leaves(node);
+        if (texts.some(text => left.has(text))) return false;
+        if (texts.some(text => wanted.has(text))) return true;
+        if (node === card) break;
+      }
+      return false;
+    }
+    function inventoryClaimable() {
+      const group = CLAIM_GROUPS.find(item => item.id === 'inventory-drop');
+      for (const card of document.querySelectorAll(TWITCH_DOM_SELECTORS.inventoryCard)) {
+        if (!card.querySelector(TWITCH_DOM_SELECTORS.rewardPresentation)) continue;
+        for (const button of card.querySelectorAll('button')) if (isDropClaimButton(button) && isSafeClaimTarget(button, group) && detourAllows(button)) return true;
+      }
+      return false;
+    }
+    function endDetour(saved, now, why, extra = {}) {
+      store.session.set(DETOUR_KEY, { lastAt: Number(saved.lastAt) || now, endedAt: now, offset: Number(saved.offset) || 0, visits: saved.visits || {}, ...extra });
+      logActivity('claim-detour', why === 'back' ? 'Back on the stream after Twitch\'s inventory' : 'Inventory visit ended', { why, stayedMs: saved.arrivedAt ? now - saved.arrivedAt : 0 });
+    }
+    // What the visit asks of the caller now: 'go' (the controller moves there; detourBegin once it did), 'hold',
+    // 'return' (load the stream page), 'arrived' (back on the stream: the controller rechecks it), or nothing.
+    function inventoryDetour({ state = '', stream = '' } = {}, now = Date.now()) {
+      const saved = detourState();
+      if (saved.active) {
+        const channel = cleanText(saved.channel).toLowerCase();
+        if (!CHANNEL.test(channel)) { endDetour(saved, now, 'bad-record'); return { action: '' }; }
+        if (saved.phase === 'return') {
+          if (watchingLogin() === channel) { endDetour(saved, now, 'back', { returnedAt: now }); return { action: 'arrived' }; }
+          if (now - Number(saved.returnAt || 0) > DETOUR_ARRIVE_MS) { endDetour(saved, now, 'not-back'); return { action: '' }; }
+          return { action: 'hold' };
+        }
+        if (sitePaused() || !settings.claimDrops) { endDetour(saved, now, 'claims-off'); return { action: '' }; }
+        if (!isInventory()) {
+          // The viewer moved on from the inventory page, or Twitch never showed it: nothing to go back for.
+          if (saved.arrivedAt || now - Number(saved.startedAt || 0) > DETOUR_ARRIVE_MS) { endDetour(saved, now, saved.arrivedAt ? 'left' : 'not-shown'); return { action: '' }; }
+          return { action: 'hold' };
+        }
+        const arrivedAt = Number(saved.arrivedAt) || now;
+        if (!saved.arrivedAt) store.session.set(DETOUR_KEY, { ...saved, arrivedAt });
+        const stayed = now - arrivedAt;
+        if (stayed >= DETOUR_SETTLE_MS && (!inventoryClaimable() || stayed >= DETOUR_MAX_MS)) {
+          // Another tab took charge meanwhile: this one stays where it is.
+          if (!isAutoRoutingController()) { endDetour({ ...saved, arrivedAt }, now, 'not-in-charge'); return { action: '' }; }
+          store.session.set(DETOUR_KEY, { ...saved, arrivedAt, phase: 'return', returnAt: now });
+          logActivity('claim-detour', 'Going back to the stream from Twitch\'s inventory', { why: stayed >= DETOUR_MAX_MS ? 'time-limit' : 'claimed', stayedMs: stayed });
+          return { action: 'return', url: `https://www.twitch.tv/${channel}` };
+        }
+        // A still page sends no changes to wake the claim step, so each heartbeat of the visit asks for a look.
+        queueClaimScan('inventory-visit');
+        return { action: 'hold' };
+      }
+      const channel = cleanText(stream).toLowerCase();
+      if (!settings.claimDrops || sitePaused() || !isAutoRoutingController() || state !== 'earning' || !CHANNEL.test(channel) || watchingLogin() !== channel) return { action: '' };
+      const waiting = inventoryClaimSweepState?.pageClaims || [];
+      if (!waiting.length || now - Number(saved.lastAt || 0) < DETOUR_EVERY_MS) return { action: '' };
+      return { action: 'go', url: INVENTORY_URL, channel };
+    }
+    function detourBegin(channel, now = Date.now()) {
+      const login = cleanText(channel).toLowerCase(), waiting = inventoryClaimSweepState?.pageClaims || [];
+      if (!CHANNEL.test(login)) return false;
+      const seen = new Set(), all = [];
+      for (const drop of waiting) {
+        const item = { id: cleanText(drop.campaignId), name: cleanText(drop.campaign) };
+        const key = (item.id || item.name).toLowerCase();
+        if (key && !seen.has(key)) { seen.add(key); all.push(item); }
+      }
+      const saved = detourState(), offset = all.length > INVENTORY_VISIT_CAMPAIGNS ? (Number(saved.offset) || 0) % all.length : 0;
+      const campaigns = [...all.slice(offset), ...all.slice(0, offset)].slice(0, INVENTORY_VISIT_CAMPAIGNS);
+      // Each reward of the campaigns this visit looks for counts one visit; rewards claimed since are gone from the list.
+      const visits = { ...(saved.visits || {}) }, looked = new Set(campaigns.map(item => (item.id || item.name).toLowerCase()));
+      for (const drop of waiting) if (looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase())) visits[visitKey(drop)] = (Number(visits[visitKey(drop)]) || 0) + 1;
+      const known = [...waiting, ...(inventoryClaimSweepState?.pageSpent || [])];
+      for (const key of Object.keys(visits)) if (!known.some(drop => visitKey(drop) === key)) delete visits[key];
+      const inVisit = drop => looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase());
+      const reward = drop => ({ id: cleanText(drop.id), name: cleanText(drop.name), campaignId: cleanText(drop.campaignId), campaign: cleanText(drop.campaign) });
+      const rewards = waiting.filter(inVisit).map(reward), skip = (inventoryClaimSweepState?.pageSpent || []).filter(inVisit).map(reward);
+      store.session.set(DETOUR_KEY, { active: true, phase: 'visit', startedAt: now, lastAt: now, channel: login, campaigns, rewards, skip, offset: offset + campaigns.length, visits });
+      logActivity('claim-detour', `Opening Twitch's inventory to claim ${waiting.length} reward${waiting.length === 1 ? '' : 's'}`, { rewards: waiting.length, from: login });
+      return true;
+    }
+    const detourHolding = () => Boolean(detourState().active);
+    // A visit, or the first moments back on the stream: page loads Dropper S must not take as the viewer opening Twitch.
+    const detourVisiting = (now = Date.now()) => { const saved = detourState(); return Boolean(saved.active) || now - Math.max(Number(saved.returnedAt) || 0, Number(saved.endedAt) || 0) < 20 * 1000; };
+    // The controller refused the way back (switching turned off, the viewer's hold, another device's turn): stay here.
+    function detourCancel(why = 'return-held', now = Date.now()) { const saved = detourState(); if (saved.active) endDetour(saved, now, why); }
+
     // A finished reward that is the controller's target, claimed once its watch time is complete. The caller waits
     // for it before the controller moves on, or the claim would see its context change and give up.
     async function heartbeat() {
@@ -10841,6 +11047,7 @@ const ExtraPotionsCore = (() => {
       claim: claimDropViaGql, sweep: queueInventoryClaimSweep, reconcile: reconcileClaimHistory,
       ledger: () => claimLedger().snapshot(), summary: claimHealthSummary, health: claimSelectorHealthSnapshot,
       nativeEvidence: nativeRewardClaimEvidence, overlayClaimed: overlayNativeClaimedRewards, integrityFallback: () => lastClaimIntegrityFallback,
+      inventoryDetour, detourBegin, detourHolding, detourVisiting, detourCancel,
     });
   }
 
@@ -11913,7 +12120,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.1': ["Error reports leave out sign-in tokens and device IDs, and stay quick on long page messages.","Built on Core 3.19.1."],
+    '4.3.2': ["Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.","That page is visited at most every 30 minutes, only while earning on a stream Dropper chose, and the same stream is opened again afterwards.","Finished rewards behind them are no longer skipped."],
+    '4.3.1': [],
     '4.3.0': [],
     '4.2.6': [],
     '4.2.5': [],
@@ -14655,7 +14863,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.1';
+  const APP_VERSION = '4.3.2';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -14761,6 +14969,18 @@ const ExtraPotionsCore = (() => {
       if (channel) store.session.remove('manualStreamLock');
       return null;
     }
+    // Twitch's inventory page, opened by the viewer in the earning tab: Dropper leaves it alone for a minute after it
+    // opens or after the viewer's last click, scroll or key there, then earns again by itself.
+    const INVENTORY_HOLD_MS = 60 * 1000;
+    let inventorySince = 0, lastInputAt = 0;
+    const onInventory = () => location.pathname.replace(/\/$/, '') === '/drops/inventory';
+    for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll']) window.addEventListener(type, event => { if (event.isTrusted && onInventory()) lastInputAt = Date.now(); }, { capture: true, passive: true });
+    function inventoryHold() {
+      if (!onInventory()) { inventorySince = 0; return ''; }
+      const now = Date.now();
+      if (!inventorySince) inventorySince = now;
+      return now - Math.max(inventorySince, lastInputAt) < INVENTORY_HOLD_MS ? 'inventory-page' : '';
+    }
     let drops = null;
     const claims = createClaimsRunner({
       store, local, session, twitch, page, intent, tabs, log, settings: () => store.settings(), onChange: changed('claims'),
@@ -14778,7 +14998,7 @@ const ExtraPotionsCore = (() => {
       requestPoll: (reason, urgent) => drops.request(reason, urgent),
       navigate: (url, reason) => { page.noteNavigation(url, reason); page.open(url); },
       slugFor: target => page.slugFor(target),
-      inCharge: () => tabs.inCharge(), switchingTab: tabs.isSwitchingTab, manualLock,
+      inCharge: () => tabs.inCharge(), switchingTab: tabs.isSwitchingTab, manualLock, held: () => claims.detourHolding(), pageHold: inventoryHold,
       sitePaused,
     });
     // Every settings change goes through here, so the modules that cache settings see it at once.
@@ -14853,6 +15073,13 @@ const ExtraPotionsCore = (() => {
       await drops.heartbeat();
       await claims.heartbeat();
       controller.tick('heartbeat');
+      // Twitch's own Claim button for rewards its claim request does not hand over: the controller leaves for the
+      // inventory page under its usual holds, and rechecks the stream once the tab is back on it.
+      const { state, stream } = controller.snapshot();
+      const detour = claims.inventoryDetour({ state, stream });
+      if (detour.action === 'go' && controller.visit(detour.url, 'claim-detour')) claims.detourBegin(detour.channel);
+      else if (detour.action === 'return' && !controller.returnFromVisit(detour.url)) claims.detourCancel('return-held');
+      else if (detour.action === 'arrived') controller.afterVisit();
       ui?.heartbeat();
       ui?.render();
     }
@@ -14900,6 +15127,8 @@ const ExtraPotionsCore = (() => {
       channels: { read: () => { const current = store.settings(); return { protected: [...current.protectedChannels], excluded: [...current.excludedChannels] }; }, write: lists => saveSettings({ protectedChannels: lists.protected, excludedChannels: lists.excluded }) },
       changed: reason => { ui?.render(); controller.tick(reason || 'sync'); },
       paused: () => Boolean(intent.snapshot().paused),
+      // Page loads of an inventory visit for Twitch's Claim button: not the viewer opening Twitch.
+      visiting: () => claims.detourVisiting(),
       pause: () => { page.sync(); intent.pause(true); const video = document.querySelector('video'); if (video && !video.paused) { try { video.pause(); } catch (_) { /* the player refused */ } } ui?.render(); },
       resume: () => { if (!page.resume(true)) intent.resume({ explicit: true }); ui?.render(); },
       diagnostics: () => ui?.diagnostics() || {},
