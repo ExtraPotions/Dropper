@@ -1,3 +1,10 @@
+## 4.3.3 — 2026-12-03
+
+- Inventory visits pace Twitch's Claim buttons cleanly, match rewards by their tile text, and clear old visit state after updates.
+- Background tabs stay recognised longer while hidden, and a newly opened tab yields if an older switching tab answers.
+- Finished unclaimed rewards from ended campaigns remain visible in Claim History, and reading settings or claim records does less repeated parsing.
+- Built on Core 3.19.2.
+
 ## 4.3.2 — 2026-12-02
 
 - Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.

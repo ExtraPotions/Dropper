@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.2
+// @version      4.3.3
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.","That page is visited at most every 30 minutes, only while earning on a stream Dropper chose, and the same stream is opened again afterwards.","Finished rewards behind them are no longer skipped."]
+// Dropper notes: ["Inventory visits pace Twitch's Claim buttons cleanly, match rewards by their tile text, and clear old visit state after updates.","Background tabs stay recognised longer while hidden, and a newly opened tab yields if an older switching tab answers.","Finished unclaimed rewards from ended campaigns remain visible in Claim History, and reading settings or claim records does less repeated parsing.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -789,14 +789,65 @@ const ExtraPotionsDiagnostics = (() => {
   // Diagnostics: the hardest-to-read text on screen and what covers the page, so a washed-out site can be
   // diagnosed from a copied report. Records colors and element names only, never page text.
   function readabilityScan({limit=25,budget=6000}={}){
-    const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const context=canvas.getContext('2d',{willReadFrequently:true});
-    const rgba=color=>{context.clearRect(0,0,1,1);context.fillStyle='#000';context.fillStyle=color;context.fillRect(0,0,1,1);return [...context.getImageData(0,0,1,1).data].map(n=>n/255);};
+    const RGB_RE=/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/;
+    const colorCache=new Map();
+    let context=null;
+    const rgba=color=>{
+      const key=String(color||'');
+      const cached=colorCache.get(key);
+      if(cached)return cached;
+      const m=RGB_RE.exec(key);
+      let out;
+      if(m){
+        out=[Number(m[1])/255,Number(m[2])/255,Number(m[3])/255,m[4]===undefined?1:Math.max(0,Math.min(1,Number(m[4])))];
+      }else{
+        if(!context){const canvas=document.createElement('canvas');canvas.width=canvas.height=1;context=canvas.getContext('2d',{willReadFrequently:true});}
+        context.clearRect(0,0,1,1);context.fillStyle='#000';context.fillStyle=key;context.fillRect(0,0,1,1);
+        out=[...context.getImageData(0,0,1,1).data].map(n=>n/255);
+      }
+      colorCache.set(key,out);
+      return out;
+    };
     const channel=v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4,luminance=c=>.2126*channel(c[0])+.7152*channel(c[1])+.0722*channel(c[2]);
     const up=node=>node.parentElement||node.getRootNode?.().host||null;
     const css=color=>'rgb('+color.slice(0,3).map(v=>Math.round(v*255)).join(', ')+')';
     const name=node=>({tag:node.tagName.toLowerCase(),id:node.id?String(node.id).slice(0,40):'',cls:String(node.className?.baseVal??node.className??'').slice(0,80),host:node.getRootNode?.().host?.tagName.toLowerCase()||''});
-    const backdrop=node=>{const layers=[];for(let n=node;n;n=up(n)){const c=rgba(getComputedStyle(n).backgroundColor);if(c[3]>0)layers.push(c);if(c[3]>=.99)break;}return layers.reduceRight((base,c)=>base.map((v,i)=>c[i]*c[3]+v*(1-c[3])),[1,1,1]);};
-    const nodes=[];const walk=root=>{for(const node of root.querySelectorAll('*')){if(nodes.length>=budget)return;if(node.closest('[data-exp-owned="1"]')||node.id?.startsWith('exp-'))continue;nodes.push(node);if(node.shadowRoot)walk(node.shadowRoot);}};
+    const WHITE=[1,1,1],styleCache=new WeakMap(),backdropCache=new WeakMap();
+    const styleOf=node=>{let s=styleCache.get(node);if(!s){s=getComputedStyle(node);styleCache.set(node,s);}return s;};
+    const backdrop=node=>{
+      const trail=[];
+      let base=WHITE,n=node;
+      while(n){
+        if(backdropCache.has(n)){base=backdropCache.get(n);break;}
+        const c=rgba(styleOf(n).backgroundColor);
+        trail.push([n,c]);
+        if(c[3]>=.99)break;
+        n=up(n);
+      }
+      for(let i=trail.length-1;i>=0;i--){
+        const [el,c]=trail[i];
+        if(c[3]>0)base=[c[0]*c[3]+base[0]*(1-c[3]),c[1]*c[3]+base[1]*(1-c[3]),c[2]*c[3]+base[2]*(1-c[3])];
+        backdropCache.set(el,base);
+      }
+      return base;
+    };
+    const isOwned=node=>node.dataset?.expOwned==='1';
+    const nodes=[];
+    const walk=root=>{
+      const stack=[],initial=root.children||[];
+      for(let i=initial.length-1;i>=0;i--)stack.push(initial[i]);
+      while(stack.length&&nodes.length<budget){
+        const node=stack.pop();
+        if(isOwned(node))continue;
+        nodes.push(node);
+        const kids=node.children||[];
+        for(let i=kids.length-1;i>=0;i--)stack.push(kids[i]);
+        if(node.shadowRoot){
+          const shadowKids=node.shadowRoot.children||[];
+          for(let i=shadowKids.length-1;i>=0;i--)stack.push(shadowKids[i]);
+        }
+      }
+    };
     walk(document);
     const rows=[];
     for(const node of nodes){
@@ -804,13 +855,13 @@ const ExtraPotionsDiagnostics = (() => {
       if(!text)continue;
       const box=node.getBoundingClientRect();
       if(!box.width||!box.height||box.bottom<0||box.top>innerHeight*2)continue;
-      const style=getComputedStyle(node),fg=rgba(style.color),bg=backdrop(node),mixed=fg.slice(0,3).map((v,i)=>v*fg[3]+bg[i]*(1-fg[3]));
+      const style=styleOf(node),fg=rgba(style.color),bg=backdrop(node),mixed=fg.slice(0,3).map((v,i)=>v*fg[3]+bg[i]*(1-fg[3]));
       const a=luminance(mixed),b=luminance(bg);
       rows.push({ratio:Math.round((Math.max(a,b)+.05)/(Math.min(a,b)+.05)*100)/100,...name(node),textLength:text,color:style.color,background:css(bg),opacity:style.opacity,
         ...(style.filter!=='none'?{filter:style.filter}:{})});
     }
     rows.sort((x,y)=>x.ratio-y.ratio);
-    const layer=node=>{const style=getComputedStyle(node);return {...name(node),background:style.backgroundColor,opacity:style.opacity,position:style.position,...(style.filter!=='none'?{filter:style.filter}:{}),...(style.backdropFilter&&style.backdropFilter!=='none'?{backdropFilter:style.backdropFilter}:{}),...(style.mixBlendMode!=='normal'?{blend:style.mixBlendMode}:{})};};
+    const layer=node=>{const style=styleOf(node);return {...name(node),background:style.backgroundColor,opacity:style.opacity,position:style.position,...(style.filter!=='none'?{filter:style.filter}:{}),...(style.backdropFilter&&style.backdropFilter!=='none'?{backdropFilter:style.backdropFilter}:{}),...(style.mixBlendMode!=='normal'?{blend:style.mixBlendMode}:{})};};
     const points=[[.5,.4],[.1,.4],[.5,.85]].map(([x,y])=>{
       const px=Math.round(innerWidth*x),py=Math.round(innerHeight*y);
       const stack=document.elementsFromPoint(px,py).filter(node=>!node.closest('[data-exp-owned="1"]')).slice(0,6).map(layer);
@@ -822,13 +873,13 @@ const ExtraPotionsDiagnostics = (() => {
     const overlays=[];
     for(const node of nodes){
       if(overlays.length>=8)break;
-      const style=getComputedStyle(node);if(style.position!=='fixed'&&style.position!=='absolute'&&style.position!=='sticky')continue;
+      const style=styleOf(node);if(style.position!=='fixed'&&style.position!=='absolute'&&style.position!=='sticky')continue;
       const box=node.getBoundingClientRect(),area=Math.max(0,Math.min(box.right,innerWidth)-Math.max(box.left,0))*Math.max(0,Math.min(box.bottom,innerHeight)-Math.max(box.top,0));
       if(area<innerWidth*innerHeight*.5)continue;
       const painted=rgba(style.backgroundColor)[3]>0||style.filter!=='none'||(style.backdropFilter&&style.backdropFilter!=='none')||style.mixBlendMode!=='normal';
       if(painted)overlays.push({...layer(node),coverage:Math.round(area/(innerWidth*innerHeight)*100)/100,pointerEvents:style.pointerEvents,zIndex:style.zIndex});
     }
-    return {scanned:nodes.length,truncated:nodes.length>=budget,viewport:{width:innerWidth,height:innerHeight},colorScheme:getComputedStyle(document.documentElement).colorScheme,worst:rows.slice(0,limit),overlays,points};
+    return {scanned:nodes.length,truncated:nodes.length>=budget,viewport:{width:innerWidth,height:innerHeight},colorScheme:styleOf(document.documentElement).colorScheme,worst:rows.slice(0,limit),overlays,points};
   }
   function createReport(product, details = {}, core = {}) {
     const { host, shadow: suppliedShadow, ...rest } = details;
@@ -2670,7 +2721,7 @@ const ExpLauncherFlyout = (() => {
 // exp-core owns shared UI, launcher, diagnostics, update, and coordination behavior.
 const ExtraPotionsCore = (() => {
   'use strict';
-  const version = '3.19.1';
+  const version = '3.19.2';
   const sourceVersion = version; // Backward-compatible alias for Core's own foundation version.
   const SUPPORT_URL = 'https://ko-fi.com/expdare';
   const protocol = 'exp-core-coordination-v1';
@@ -5726,10 +5777,21 @@ const ExtraPotionsCore = (() => {
     // Settings. GM first; the page copy only when the manager has none (3.x moved it to GM and removed the copy).
     // Without the manager's storage, changes last for this page only, as 3.x's in-memory settings did.
     let pageOnlySettings = null;
-    function storedSettings() {
+    let legacyCache = { raw: undefined, value: null };
+    function readLegacySettings() {
+      const raw = read(local, LEGACY_SETTINGS_KEY);
+      if (legacyCache.raw === raw) return legacyCache.value;
+      const parsed = parse(raw, {});
+      legacyCache = { raw, value: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {} };
+      return legacyCache.value;
+    }
+    function rawSettings() {
       let value = gmGet(SETTINGS_GM_KEY, null);
-      if (value == null) value = pageOnlySettings ?? parse(read(local, LEGACY_SETTINGS_KEY), {});
-      const stored = value && typeof value === 'object' && !Array.isArray(value) ? JSON.parse(JSON.stringify(value)) : {};
+      if (value == null) value = pageOnlySettings ?? readLegacySettings();
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    }
+    function storedSettings() {
+      const stored = JSON.parse(JSON.stringify(rawSettings()));
       if (stored.hideTwitchSubscriptionPromos == null && stored.hideChatSubscriptionPromos != null) {
         stored.hideTwitchSubscriptionPromos = Boolean(stored.hideChatSubscriptionPromos);
       }
@@ -5737,8 +5799,14 @@ const ExtraPotionsCore = (() => {
       return stored;
     }
     function settings() {
-      const stored = storedSettings();
-      return Object.fromEntries(Object.keys(SETTING_DEFAULTS).map(name => [name, settingValue(name, Object.hasOwn(stored, name) ? stored[name] : SETTING_DEFAULTS[name])]));
+      const stored = rawSettings();
+      return Object.fromEntries(Object.keys(SETTING_DEFAULTS).map(name => {
+        let raw = Object.hasOwn(stored, name) ? stored[name] : SETTING_DEFAULTS[name];
+        if (name === 'hideTwitchSubscriptionPromos' && stored.hideTwitchSubscriptionPromos == null && stored.hideChatSubscriptionPromos != null) {
+          raw = Boolean(stored.hideChatSubscriptionPromos);
+        }
+        return [name, settingValue(name, raw)];
+      }));
     }
     // Merges known settings onto the stored object; everything else in it (removed settings too) stays.
     function saveSettings(patch = {}) {
@@ -5789,18 +5857,34 @@ const ExtraPotionsCore = (() => {
 
     // Ignored games: { updatedAt, games: { normalized: { game, expiresAt, ignoredAt } } }. Expired entries are
     // left out when read and dropped on the next write, as in 3.x.
-    function ignoredGames(account, at = now()) {
-      const saved = parse(read(local, scoped(KEY.ignoredGames, account)), {});
+    const ignoredCache = new Map();
+    function parsedIgnored(account) {
+      const key = scoped(KEY.ignoredGames, account), raw = read(local, key);
+      const cached = ignoredCache.get(key);
+      if (cached && cached.raw === raw) return cached;
+      const saved = parse(raw, {});
       const games = saved?.games && typeof saved.games === 'object' ? saved.games : {};
-      const kept = {};
+      const updatedAt = Number(saved?.updatedAt || 0);
+      const map = new Map();
       for (const [storedKey, record] of Object.entries(games)) {
         const game = cleanText(record?.game || storedKey);
-        const key = normalizeGameName(game || storedKey);
+        const norm = normalizeGameName(game || storedKey);
         const expiresAt = Number(record?.expiresAt || 0);
-        if (!key || !Number.isFinite(expiresAt) || expiresAt <= at) continue;
-        kept[key] = { game: game || storedKey, expiresAt, ignoredAt: Number(record?.ignoredAt || saved?.updatedAt || at) };
+        if (!norm || !Number.isFinite(expiresAt)) continue;
+        map.set(norm, { game: game || storedKey, expiresAt, ignoredAt: Number(record?.ignoredAt || saved?.updatedAt || 0) });
       }
-      return { updatedAt: Number(saved?.updatedAt || 0), games: kept };
+      const entry = { raw, updatedAt, map };
+      ignoredCache.set(key, entry);
+      return entry;
+    }
+    function ignoredGames(account, at = now()) {
+      const { updatedAt, map } = parsedIgnored(account);
+      const kept = {};
+      for (const [norm, record] of map) {
+        if (record.expiresAt <= at) continue;
+        kept[norm] = { ...record, ignoredAt: record.ignoredAt || at };
+      }
+      return { updatedAt, games: kept };
     }
     function setIgnoredGame(game, expiresAt, ignored, account, at = now()) {
       const label = cleanText(game), key = normalizeGameName(label);
@@ -5817,26 +5901,56 @@ const ExtraPotionsCore = (() => {
       }
       return write(local, scoped(KEY.ignoredGames, account), JSON.stringify({ updatedAt: at, games: current.games }));
     }
-    const isIgnored = (game, account, at = now()) => Number(ignoredGames(account, at).games[normalizeGameName(game)]?.expiresAt || 0) > at;
+    const isIgnored = (game, account, at = now()) => {
+      const norm = normalizeGameName(game);
+      if (!norm) return false;
+      const entry = parsedIgnored(account).map.get(norm);
+      return Boolean(entry && entry.expiresAt > at);
+    };
 
     // Claim history: one key per record. DropperActiveViewing.createClaims owns the record rules; this is its storage.
+    const claimRecordCache = new Map();
     const claimPrefix = account => scoped(KEY.claimHistory, account) + ':record:';
     function claimRecords(account) {
-      const prefix = claimPrefix(account);
-      return keysWith(local, prefix)
-        .map(key => ({ key, record: parse(read(local, key), null) }))
+      const prefix = claimPrefix(account), keys = keysWith(local, prefix), keySet = new Set(keys);
+      for (const cachedKey of claimRecordCache.keys()) {
+        if (cachedKey.startsWith(prefix) && !keySet.has(cachedKey)) claimRecordCache.delete(cachedKey);
+      }
+      return keys
+        .map(key => {
+          const raw = read(local, key);
+          let entry = claimRecordCache.get(key);
+          if (!entry || entry.raw !== raw) {
+            entry = { raw, record: parse(raw, null) };
+            claimRecordCache.set(key, entry);
+          }
+          return { key, record: entry.record ? { ...entry.record } : null };
+        })
         .filter(item => item.record)
         .sort((a, b) => Number(b.record.updatedAt || 0) - Number(a.record.updatedAt || 0));
     }
     const putClaimRecord = (id, record, account) => write(local, claimPrefix(account) + encodeURIComponent(id), JSON.stringify(record));
-    const removeClaimRecord = (id, account) => remove(local, claimPrefix(account) + encodeURIComponent(id));
+    const removeClaimRecord = (id, account) => {
+      const key = claimPrefix(account) + encodeURIComponent(id);
+      claimRecordCache.delete(key);
+      remove(local, key);
+    };
     function claimStorage(account = login()) {
+      const prefix = claimPrefix(account);
       return {
         read: () => claimRecords(account).slice(0, CLAIM_HISTORY_LIMIT).map(item => item.record),
         put: record => {
           if (!writable) return;
-          local.setItem(claimPrefix(account) + encodeURIComponent(record.key), JSON.stringify(record));
-          for (const stale of claimRecords(account).slice(CLAIM_HISTORY_LIMIT)) remove(local, stale.key);
+          const key = prefix + encodeURIComponent(record.key);
+          const json = JSON.stringify(record);
+          local.setItem(key, json);
+          claimRecordCache.set(key, { raw: json, record: { ...record } });
+          if (keysWith(local, prefix).length > CLAIM_HISTORY_LIMIT) {
+            for (const stale of claimRecords(account).slice(CLAIM_HISTORY_LIMIT)) {
+              claimRecordCache.delete(stale.key);
+              remove(local, stale.key);
+            }
+          }
         },
       };
     }
@@ -10118,14 +10232,16 @@ const ExtraPotionsCore = (() => {
   // streams. The choice lives in window.name, so it survives reloads of that tab only.
   const TAB_PRESENCE_KEY = 'dropper-tab-presence-v1';
   const TAB_STALE_MS = 20 * 1000;
+  const TAB_HIDDEN_STALE_MS = 90 * 1000;
   const TAB_PRESENCE_INTERVAL_MS = 4 * 1000;
+  const ADOPT_FRESH_WINDOW_MS = 30 * 1000;
   const AUTOMATION_TAB_NAME = 'exp-dropper-automation-tab';
   const AUTOMATION_TAB_SINCE_KEY = 'dropper-automation-tab-since-v1';
   const ADOPT_AFTER_UPDATE_MS = 7 * 24 * 60 * 60 * 1000;
 
   function createTabs({ store, local = localStorage, pageWindow = window, startedAt = Date.now(), id = null, now = Date.now, describe = () => ({}), onChange = () => {}, channelFactory = name => (typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : null) } = {}) {
     const tabId = id || `t${startedAt.toString(36)}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2, 11)}`;
-    let channel = null, channelAccount = '', timer = 0;
+    let channel = null, channelAccount = '', timer = 0, adoptedFreshUntil = 0, leaving = false;
     const prefix = () => `${store.scoped(TAB_PRESENCE_KEY)}:`;
 
     const named = () => { try { return String(pageWindow.name || '').split('|').includes(AUTOMATION_TAB_NAME); } catch (_) { return false; } };
@@ -10141,8 +10257,16 @@ const ExtraPotionsCore = (() => {
       return kept;
     }
     function chooseForSwitching() {
+      adoptedFreshUntil = 0;
       nameTab();
       try { store.session.set('switchingTab', true); } catch (_) {}
+    }
+    function yieldFresh() {
+      if (!adoptedFreshUntil || now() > adoptedFreshUntil) { adoptedFreshUntil = 0; return; }
+      adoptedFreshUntil = 0;
+      try { pageWindow.name = String(pageWindow.name || '').split('|').filter(part => part && part !== AUTOMATION_TAB_NAME).join('|'); } catch (_) {}
+      try { store.session.remove('switchingTab'); } catch (_) {}
+      try { if (typeof document !== 'undefined' && typeof location !== 'undefined') publish(); } catch (_) {}
     }
 
     function entries() {
@@ -10156,7 +10280,8 @@ const ExtraPotionsCore = (() => {
       } catch (_) {}
       return map;
     }
-    const live = (map, at) => Object.fromEntries(Object.entries(map).filter(([, entry]) => entry && at - Number(entry.at || 0) <= TAB_STALE_MS));
+    const staleMs = entry => (entry?.hidden ? TAB_HIDDEN_STALE_MS : TAB_STALE_MS);
+    const live = (map, at) => Object.fromEntries(Object.entries(map).filter(([, entry]) => entry && at - Number(entry.at || 0) <= staleMs(entry)));
     function peers(at = now()) {
       return Object.entries(live(entries(), at)).filter(([key]) => key !== tabId).map(([key, entry]) => ({ id: key, ...entry }))
         .sort((a, b) => Number(a.startedAt || 0) - Number(b.startedAt || 0));
@@ -10175,7 +10300,8 @@ const ExtraPotionsCore = (() => {
           const data = event?.data;
           if (!data || data.id === tabId) return;
           if (data.type === 'bye') { try { local.removeItem(prefix() + data.id); } catch (_) {} }
-          if (data.type === 'ping') publish();
+          if (data.type === 'ping' && !leaving) publish();
+          if (data.type === 'presence' && adoptedFreshUntil && now() <= adoptedFreshUntil && data.entry?.automation && Number(data.entry.startedAt || 0) < startedAt) yieldFresh();
           onChange();
         };
         channel.postMessage({ type: 'ping', id: tabId });
@@ -10225,7 +10351,7 @@ const ExtraPotionsCore = (() => {
     function adoptAfterUpdate({ routingUnderWay = false, findNextStream = false, resumeSessionOnRestart = false, channel: login = '' } = {}) {
       try {
         if (!routingUnderWay && findNextStream && !pageWindow.opener && !store.session.get('viewingIntent', null) && !store.session.get('viewingSelection', null)
-          && !store.session.get('manualStreamLock', null) && !peers().length) { chooseForSwitching(); return 'fresh'; }
+          && !store.session.get('manualStreamLock', null) && !peers().length) { chooseForSwitching(); adoptedFreshUntil = now() + ADOPT_FRESH_WINDOW_MS; openChannel(); return 'fresh'; }
         let since = Number(store.local.get('tabInChargeSince', 0)) || 0;
         if (!since) { since = now(); store.local.set('tabInChargeSince', String(since)); }
         const saved = store.session.get('viewingIntent', null);
@@ -10235,14 +10361,28 @@ const ExtraPotionsCore = (() => {
       return '';
     }
 
+    const onVisibility = () => { if (!document.hidden && leaving) leaving = false; if (!leaving) publish(); };
+    const onPageHide = () => { leaving = true; leave(); };
+    const onPageShow = event => { if (event?.persisted) { leaving = false; publish(); } };
     function start() {
+      leaving = false;
       publish();
       clearInterval(timer);
-      timer = setInterval(() => publish(), TAB_PRESENCE_INTERVAL_MS);
-      window.addEventListener('pagehide', leave);
+      timer = setInterval(() => { if (leaving && document.visibilityState === 'visible') leaving = false; if (!leaving) publish(); }, TAB_PRESENCE_INTERVAL_MS);
+      window.addEventListener('pagehide', onPageHide);
       window.addEventListener('beforeunload', leave);
+      window.addEventListener('pageshow', onPageShow);
+      document.addEventListener('visibilitychange', onVisibility);
     }
-    function stop() { clearInterval(timer); timer = 0; leave(); try { channel?.close(); } catch (_) {} channel = null; }
+    function stop() {
+      leaving = true;
+      clearInterval(timer); timer = 0; leave();
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', leave);
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      try { channel?.close(); } catch (_) {} channel = null;
+    }
 
     return Object.freeze({ id: tabId, start, stop, publish, leave, peers, inCharge, isSwitchingTab, chooseForSwitching, adoptAfterUpdate });
   }
@@ -10253,6 +10393,7 @@ const ExtraPotionsCore = (() => {
   // confirmed claim marks the reward claimed in the data, and the controller moves on from there. Removed in 4.0:
   // system notifications for claims (the in-menu status stays).
   const CLAIM_SCAN_MIN_INTERVAL_MS = 5000;
+  const INVENTORY_CLICK_GAP_MS = 1500;
   const BONUS_CONFIRM_SETTLE_MS = 3000;
   const CLAIM_RETRY_INTERVAL_MS = 30 * 1000;
   const INVENTORY_CLAIM_SWEEP_LIMIT = 3;
@@ -10313,10 +10454,12 @@ const ExtraPotionsCore = (() => {
     let claimLedgerInstance = null, claimLedgerAccount = '';
     let claimAnonymousSequence = 0;
     const claimNodeIds = new WeakMap();
+    const matchedButtonRewards = new WeakMap();
+    const skippedClaimButtons = new WeakSet();
     const confirmedBonusControls = new WeakMap();
     let lastAnonymousAttemptAt = { bonus: 0, drop: 0 };
     let anonymousClaimBackoff = { bonus: { streak: 0, until: 0 }, drop: { streak: 0, until: 0 } };
-    let lastDropAt = 0, lastBonusAt = 0, lastClaimAttemptAt = 0;
+    let lastDropAt = 0, lastBonusAt = 0, lastClaimAttemptAt = 0, lastInventoryDropClickAt = 0, inventoryClickInFlight = false;
     let lastClaimIntegrityFallback = null;
     const claimWaitLogged = new Set();
     let inventoryClaimSweepState = null, inventoryClaimSweepPromise = null;
@@ -10464,13 +10607,13 @@ const ExtraPotionsCore = (() => {
       );
     }
 
-    function claimTargetIdentity(button, group) {
+    function claimTargetIdentity(button, group, { peek = false } = {}) {
       if (group.kind === 'bonus') {
         const previous = confirmedBonusControls.get(button);
         const marker = button.querySelector('.claimable-bonus__icon');
         // Twitch may reuse a button for later bonuses. Only a confirmed dismissal
         // followed by a new bonus marker (or a remounted control) starts a new claim.
-        if (previous && (previous.detached || (marker && marker !== previous.marker))) {
+        if (!peek && previous && (previous.detached || (marker && marker !== previous.marker))) {
           claimNodeIds.delete(button);
           confirmedBonusControls.delete(button);
         }
@@ -10488,10 +10631,38 @@ const ExtraPotionsCore = (() => {
             game: campaignGameName(campaign),
           };
         }
+        if (group.id === 'inventory-drop' || isInventory()) {
+          const matched = matchInventoryReward(button);
+          if (matched.reward?.id) return {
+            id: matched.reward.id,
+            campaignId: matched.reward.campaignId || '',
+            campaignKey: matched.reward.campaignKey || matched.reward.campaignId || '',
+            dropInstanceID: matched.reward.dropInstanceID || '',
+            name: matched.reward.name || 'Drop',
+            game: matched.reward.game || '',
+            textMatched: !matched.fromDomAttr,
+            _matchedReward: matched.reward,
+          };
+        }
         if (!isInventory() && currentDrop()?.id && dropProgressComplete(currentDrop())) return currentDrop();
       }
+      if (peek) return { anonymous: claimNodeIds.get(button) || '' };
       if (!claimNodeIds.has(button)) claimNodeIds.set(button, `anonymous:${TAB_ID}:${++claimAnonymousSequence}`);
       return { anonymous: claimNodeIds.get(button) };
+    }
+    function buttonCanAttempt(button, group) {
+      if (skippedClaimButtons.has(button)) return false;
+      const identity = claimTargetIdentity(button, group, { peek: true });
+      const records = claimLedger().snapshot();
+      if ('anonymous' in identity) {
+        return !identity.anonymous || !records.some(record => record.key === identity.anonymous && record.outcome !== 'discarded');
+      }
+      const key = claimRecordKey(identity);
+      if (!key) return false;
+      const recordKey = group.id === 'inventory-drop' ? `${key}:page` : key;
+      if (recordKey !== key && records.some(record => record.key === key && record.outcome === 'pending')) return false;
+      const prior = records.find(record => record.key === recordKey && record.outcome !== 'discarded');
+      return !prior || (prior.outcome === 'retryable' && prior.attempts < 3 && Date.now() >= prior.nextAttemptAt);
     }
 
     function bonusControlStillClaimable(button) {
@@ -10524,6 +10695,7 @@ const ExtraPotionsCore = (() => {
       // (whose record may be finished: that is why the reward waits for this button), under the same reward lock.
       const recordKey = !identity.anonymous && group.id === 'inventory-drop' ? `${key}:page` : key;
       if (identity.anonymous && (Date.now() - lastAnonymousAttemptAt[group.kind] < 1500 || Date.now() < anonymousClaimBackoff[group.kind].until)) return false;
+      if (group.id === 'inventory-drop') inventoryClickInFlight = true;
       void withClaimLock(key, context, async () => {
         if (!isSafeClaimTarget(button, group)) return false;
         if (identity.anonymous && (Date.now() - lastAnonymousAttemptAt[group.kind] < 1500 || Date.now() < anonymousClaimBackoff[group.kind].until)) return false;
@@ -10531,13 +10703,22 @@ const ExtraPotionsCore = (() => {
         // The claim request for the same reward is still out: its answer comes first. A button that names no reward
         // could be that one, so it waits for any request still out.
         if (recordKey !== key && ledger.snapshot().some(record => record.key === key && record.outcome === 'pending')) return false;
-        if (identity.anonymous && group.kind === 'drop' && ledger.snapshot().some(record => record.kind === 'drop' && record.outcome === 'pending' && record.evidence !== 'page-control')) return false;
+        if ((identity.anonymous || identity.textMatched) && group.kind === 'drop' && ledger.snapshot().some(record => record.kind === 'drop' && record.outcome === 'pending' && record.evidence !== 'page-control')) return false;
         const attempt = ledger.begin({
           key: recordKey, rewardId: identity.id || '', campaignId: identity.campaignId || identity.campaignKey || '',
           rewardName: group.kind === 'bonus' ? 'Bonus chest' : cleanText(identity.name || currentDrop()?.name || 'Drop'),
           game: cleanText(identity.game || currentDrop()?.game || ''), kind: group.kind, evidence: 'page-control'
         });
-        if (!attempt) return false;
+        if (!attempt) {
+          if (group.id === 'inventory-drop' && claimContextIsCurrent(context) && !ledger.snapshot().some(record => record.key === recordKey && record.outcome !== 'discarded')) {
+            skippedClaimButtons.add(button);
+            return 'skipped';
+          }
+          return false;
+        }
+        if (group.id === 'inventory-drop' && identity._matchedReward) {
+          matchedButtonRewards.set(button, { reward: identity._matchedReward, card: button.closest?.(TWITCH_DOM_SELECTORS.inventoryCard) || null, fromDomAttr: !identity.textMatched });
+        }
         if (identity.anonymous) {
           lastAnonymousAttemptAt[group.kind] = Date.now();
           // Twitch redraws a rejected claim button, so each retry looks new. Without a confirmation, every third attempt
@@ -10548,6 +10729,7 @@ const ExtraPotionsCore = (() => {
         }
         try {
           const bonusMarker = group.kind === 'bonus' ? button.querySelector('.claimable-bonus__icon') : null;
+          if (group.id === 'inventory-drop') lastInventoryDropClickAt = Date.now();
           button.click();
           if (group.kind === 'bonus') confirmDismissedBonusControl(button, ledger, attempt, context, bonusMarker);
           claimHealth[group.id] = { ...claimHealth[group.id], kind: group.kind, state: 'attempted', lastAttemptAt: Date.now() };
@@ -10560,7 +10742,16 @@ const ExtraPotionsCore = (() => {
           if (claimContextIsCurrent(context)) recordClaimOutcome(ledger, attempt, 'unconfirmed', 'page-control');
           return false;
         }
-      }).catch(() => { claimHealth[group.id] = { ...claimHealth[group.id], kind: group.kind, state: 'detection-failed' }; });
+      }).then(outcome => {
+        if (group.id === 'inventory-drop') {
+          inventoryClickInFlight = false;
+          if (outcome === 'skipped') queueClaimScan('inventory-next', true);
+          else if (outcome === true && inventoryClaimable()) queueClaimScan('inventory-pace', false, INVENTORY_CLICK_GAP_MS);
+        }
+      }, () => {
+        if (group.id === 'inventory-drop') inventoryClickInFlight = false;
+        claimHealth[group.id] = { ...claimHealth[group.id], kind: group.kind, state: 'detection-failed' };
+      });
       return true;
     }
 
@@ -10604,18 +10795,26 @@ const ExtraPotionsCore = (() => {
             claimHealth[group.id].matchCount = Number(claimHealth[group.id].matchCount || 0) + candidates.size;
             claimHealth[group.id].consecutiveNoMatch = 0;
           }
-          for (const button of candidates) if ((group.id !== 'inventory-drop' || detourAllows(button)) && queuePageClaim(button, group)) queued += 1;
+          let remainingInventory = false, startedInventory = false;
+          for (const button of candidates) {
+            if (group.id === 'inventory-drop') {
+              if (!detourAllows(button) || !buttonCanAttempt(button, group)) continue;
+              if (startedInventory || inventoryClickInFlight || Date.now() - lastInventoryDropClickAt < INVENTORY_CLICK_GAP_MS) { remainingInventory = true; continue; }
+              if (queuePageClaim(button, group)) { startedInventory = true; queued += 1; }
+            } else if (queuePageClaim(button, group)) queued += 1;
+          }
+          if (remainingInventory) queueClaimScan('inventory-pace', false, INVENTORY_CLICK_GAP_MS);
         } catch (_) { claimHealth[group.id].state = 'detection-failed'; claimHealth[group.id].lastFailureAt = Date.now(); }
       }
       renderClaimHistory();
       return queued;
     }
 
-    function queueClaimScan(reason = 'mutation', immediate = false) {
+    function queueClaimScan(reason = 'mutation', immediate = false, delayMs = CLAIM_SCAN_MIN_INTERVAL_MS) {
       if(ExtraPotionsCore.suiteSitePaused())return;
       if (!settings.claimBonus && !settings.claimDrops) return;
       const now = Date.now();
-      const earliest = immediate ? now : Math.max(now, lastClaimScanAt + CLAIM_SCAN_MIN_INTERVAL_MS);
+      const earliest = immediate ? now : Math.max(now, lastClaimScanAt + delayMs);
       if (claimScanTimer && claimScanQueuedAt && claimScanQueuedAt <= earliest) return;
       if (claimScanTimer) clearTimeout(claimScanTimer);
       claimScanQueuedAt = earliest;
@@ -10755,7 +10954,7 @@ const ExtraPotionsCore = (() => {
         if (prior.outcome === 'retryable' && prior.attempts < 3) return Date.now() >= prior.nextAttemptAt ? 'open' : 'busy';
         return 'done';
       };
-      const named = drop => ({ id: drop.id, name: drop.name, game: drop.game, campaign: drop.campaign, campaignId: drop.campaignId });
+      const named = drop => ({ id: drop.id, name: drop.name, game: drop.game, campaign: drop.campaign, campaignId: drop.campaignId, campaignKey: drop.campaignKey || '' });
       // Three visits it stayed unclaimed through (whatever its buttons looked like): left for the viewer to claim.
       const visits = detourState().visits || {};
       const page = ready.filter(drop => { const how = route(drop); return drop.linkRequired || how === 'done' || how === 'spent'; });
@@ -10932,32 +11131,102 @@ const ExtraPotionsCore = (() => {
       })) return true;
       return Boolean(name && leaves(card).includes(name));
     }
+    function cachedRewardValid(cached, card, rewardIdAttr, instanceIdAttr, saved) {
+      if (!cached?.reward) return false;
+      if (card && cached.card && cached.card !== card) return false;
+      if (rewardIdAttr && cached.reward.id !== rewardIdAttr) return false;
+      if (instanceIdAttr && cached.reward.dropInstanceID && cached.reward.dropInstanceID !== instanceIdAttr) return false;
+      if (saved.active) {
+        const rewards = Array.isArray(saved.rewards) ? saved.rewards : [];
+        return rewards.some(item => item.id === cached.reward.id && cleanText(item.campaignId || item.campaign).toLowerCase() === cleanText(cached.reward.campaignId || cached.reward.campaign).toLowerCase());
+      }
+      return readInventory().some(campaign => (campaign.timeBasedDrops || campaign.drops || []).some(drop => drop.id === cached.reward.id));
+    }
     // During a visit only the buttons of the rewards it came for count: by the reward ID a button carries, or else by
     // the nearest part of its section that names a reward, which must be one of those and not one left to the viewer.
-    function detourAllows(button) {
+    function matchInventoryReward(button) {
       const saved = detourState();
-      if (!saved.active) return true;
       const card = button?.closest?.(TWITCH_DOM_SELECTORS.inventoryCard);
-      if (!card) return false;
-      const rewards = (Array.isArray(saved.rewards) ? saved.rewards : []).filter(item => sectionIs(card, item));
-      if (!rewards.length) return false;
-      const rewardId = cleanText(button.closest?.('[data-drop-id]')?.getAttribute?.('data-drop-id'));
-      if (rewardId) return rewards.some(item => item.id === rewardId);
-      const wanted = new Set(rewards.map(item => normal(item.name)).filter(Boolean));
-      const left = new Set((Array.isArray(saved.skip) ? saved.skip : []).filter(item => sectionIs(card, item)).map(item => normal(item.name)).filter(Boolean));
+      if (!card) return { allowed: false, reward: null };
+      const carrier = button.closest?.('[data-drop-id],[data-drop-instance-id]');
+      const rewardIdAttr = cleanText(carrier?.getAttribute?.('data-drop-id'));
+      const instanceIdAttr = cleanText(carrier?.getAttribute?.('data-drop-instance-id'));
+      const cached = matchedButtonRewards.get(button);
+      if (cached) {
+        if (cachedRewardValid(cached, card, rewardIdAttr, instanceIdAttr, saved)) return { allowed: true, reward: cached.reward, fromDomAttr: cached.fromDomAttr };
+        matchedButtonRewards.delete(button);
+      }
+      const records = claimLedger().snapshot();
+      const attempted = item => {
+        const base = claimRecordKey(item), k = base ? `${base}:page` : '';
+        if (!k) return false;
+        const prior = records.find(record => record.key === k && record.outcome !== 'discarded');
+        return Boolean(prior && (prior.outcome !== 'retryable' || prior.attempts >= 3 || Date.now() < prior.nextAttemptAt));
+      };
+      const bound = new Set();
+      for (const other of card.querySelectorAll('button')) {
+        if (other === button) continue;
+        const entry = matchedButtonRewards.get(other)?.reward;
+        const k = entry ? claimRecordKey(entry) : '';
+        if (k) bound.add(k);
+      }
+      if (saved.active) {
+        const rewards = (Array.isArray(saved.rewards) ? saved.rewards : []).filter(item => sectionIs(card, item));
+        if (!rewards.length) return { allowed: false, reward: null };
+        if (rewardIdAttr) {
+          const matched = rewards.find(item => item.id === rewardIdAttr);
+          return matched ? { allowed: true, reward: matched, fromDomAttr: true } : { allowed: false, reward: null };
+        }
+        const left = new Set((Array.isArray(saved.skip) ? saved.skip : []).filter(item => sectionIs(card, item)).map(item => normal(item.name)).filter(Boolean));
+        for (let node = button.parentElement; node; node = node.parentElement) {
+          const texts = leaves(node);
+          if (texts.some(text => left.has(text))) return { allowed: false, reward: null };
+          const matches = rewards.filter(item => { const name = normal(item.name); return name && texts.includes(name); });
+          if (matches.length) {
+            const pick = matches.find(item => !attempted(item) && !bound.has(claimRecordKey(item))) || matches.find(item => !attempted(item)) || matches[0];
+            return { allowed: true, reward: pick, fromDomAttr: false };
+          }
+          if (node === card) break;
+        }
+        return { allowed: false, reward: null };
+      }
+      const candidates = [];
+      for (const campaign of readInventory()) {
+        if (!sectionIs(card, { campaignId: campaign.id, campaign: campaign.name })) continue;
+        const cId = String(campaign.id || ''), cKey = campaignKey(campaign), game = campaignGameName(campaign);
+        for (const drop of campaign.timeBasedDrops || campaign.drops || []) {
+          if (drop?.self?.isClaimed) continue;
+          const entry = { id: drop.id, campaignId: cId, campaignKey: cKey, dropInstanceID: drop.self?.dropInstanceID || '', name: drop.name || drop.benefitEdges?.[0]?.benefit?.name || 'Drop', game };
+          if (rewardIdAttr && drop.id === rewardIdAttr) return { allowed: true, reward: entry, fromDomAttr: true };
+          if (instanceIdAttr && drop.self?.dropInstanceID === instanceIdAttr) return { allowed: true, reward: entry, fromDomAttr: true };
+          const req = Number(drop?.requiredMinutesWatched), cur = drop?.self?.currentMinutesWatched;
+          if (req > 0 && cur != null && Number(cur) >= req) candidates.push(entry);
+        }
+      }
+      if (!candidates.length) return { allowed: false, reward: null };
       for (let node = button.parentElement; node; node = node.parentElement) {
         const texts = leaves(node);
-        if (texts.some(text => left.has(text))) return false;
-        if (texts.some(text => wanted.has(text))) return true;
+        const matches = candidates.filter(item => { const name = normal(item.name); return name && texts.includes(name); });
+        if (matches.length) {
+          const fresh = matches.filter(item => !attempted(item) && !bound.has(claimRecordKey(item)));
+          if (fresh.length === 1) return { allowed: true, reward: fresh[0], fromDomAttr: false };
+          if (fresh.length > 1) return { allowed: true, reward: null };
+          if (matches.length === 1 || matches.every(item => attempted(item))) return { allowed: true, reward: matches[0], fromDomAttr: false };
+          return { allowed: true, reward: null };
+        }
         if (node === card) break;
       }
-      return false;
+      return { allowed: false, reward: null };
+    }
+    function detourAllows(button) {
+      if (!detourState().active) return true;
+      return matchInventoryReward(button).allowed;
     }
     function inventoryClaimable() {
       const group = CLAIM_GROUPS.find(item => item.id === 'inventory-drop');
       for (const card of document.querySelectorAll(TWITCH_DOM_SELECTORS.inventoryCard)) {
         if (!card.querySelector(TWITCH_DOM_SELECTORS.rewardPresentation)) continue;
-        for (const button of card.querySelectorAll('button')) if (isDropClaimButton(button) && isSafeClaimTarget(button, group) && detourAllows(button)) return true;
+        for (const button of card.querySelectorAll('button')) if (isDropClaimButton(button) && isSafeClaimTarget(button, group) && detourAllows(button) && buttonCanAttempt(button, group)) return true;
       }
       return false;
     }
@@ -11020,8 +11289,10 @@ const ExtraPotionsCore = (() => {
       const known = [...waiting, ...(inventoryClaimSweepState?.pageSpent || [])];
       for (const key of Object.keys(visits)) if (!known.some(drop => visitKey(drop) === key)) delete visits[key];
       const inVisit = drop => looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase());
-      const reward = drop => ({ id: cleanText(drop.id), name: cleanText(drop.name), campaignId: cleanText(drop.campaignId), campaign: cleanText(drop.campaign) });
+      const reward = drop => ({ id: cleanText(drop.id), name: cleanText(drop.name), game: cleanText(drop.game), campaignId: cleanText(drop.campaignId), campaignKey: cleanText(drop.campaignKey), campaign: cleanText(drop.campaign) });
       const rewards = waiting.filter(inVisit).map(reward), skip = (inventoryClaimSweepState?.pageSpent || []).filter(inVisit).map(reward);
+      anonymousClaimBackoff.drop = { streak: 0, until: 0 };
+      lastInventoryDropClickAt = 0;
       store.session.set(DETOUR_KEY, { active: true, phase: 'visit', startedAt: now, lastAt: now, channel: login, campaigns, rewards, skip, offset: offset + campaigns.length, visits });
       logActivity('claim-detour', `Opening Twitch's inventory to claim ${waiting.length} reward${waiting.length === 1 ? '' : 's'}`, { rewards: waiting.length, from: login });
       return true;
@@ -11209,7 +11480,7 @@ const ExtraPotionsCore = (() => {
   }
 
   function createDrops({ store, twitch, campaigns, claims = null, campaignsPage = null, page, controller = () => null, cookie = () => '', now = Date.now, log = () => {}, onChange = () => {} } = {}) {
-    let inventory = [], inventoryHealth = { valid: false, status: 'not-seen', at: 0, lastValidAt: 0 }, inProgressKeys = new Set();
+    let inventory = [], rawInventory = [], inventoryHealth = { valid: false, status: 'not-seen', at: 0, lastValidAt: 0 }, inProgressKeys = new Set();
     let haveInventory = false;
     const details = new Map(), detailsMisses = new Map(), detailsAttempts = new Map();
     let sessionNote = null, sessionDrop = null, available = [];
@@ -11344,6 +11615,7 @@ const ExtraPotionsCore = (() => {
       }
       claims?.nativeEvidence(row?.data?.currentUser?.inventory, result.campaigns);
       inProgressKeys = new Set(result.campaigns.map(campaignKey).filter(Boolean));
+      rawInventory = result.campaigns;
       inventory = result.campaigns.filter(campaign => {
         const current = campaigns.state(campaign, null, at);
         if (current.reason === 'expired') campaigns.markCompleted(campaignKey(campaign), { id: campaign?.id, name: campaign?.name, game: gameOf(campaign), startAt: campaign?.startAt, endAt: campaign?.endAt, source: 'campaign-ended', status: 'expired' });
@@ -11599,13 +11871,15 @@ const ExtraPotionsCore = (() => {
     function markClaimed(attempt) {
       const key = cleanText(attempt?.campaignId).toLowerCase(), id = cleanText(attempt?.rewardId);
       if (!key || !id) return;
-      inventory = inventory.map(campaign => (campaignKey(campaign) !== key && cleanText(campaign?.id).toLowerCase() !== key) ? campaign
+      const mark = list => list.map(campaign => (campaignKey(campaign) !== key && cleanText(campaign?.id).toLowerCase() !== key) ? campaign
         : { ...campaign, timeBasedDrops: dropsOf(campaign).map(drop => (cleanText(drop?.id) === id ? { ...drop, self: { ...(drop.self || {}), isClaimed: true } } : drop)) });
+      inventory = mark(inventory);
+      rawInventory = mark(rawInventory);
       request('claim-confirmation', true);
     }
 
     return Object.freeze({
-      campaigns: pool, inventory: () => inventory, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
+      campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
       channelDiscovery: key => channelDiscovery.has(key) && detailsMissed(key), detailsMissed, poll, heartbeat, request, markClaimed, interval, ingest,
       snapshot: () => ({ inventoryHealth, haveInventory, lastPollAt, nextPollAt, errorStreak, lastError, dashboardAt, details: details.size, session: sessionNote, earnedRewards: earned.size,
         viewerId: /^\d{1,32}$/.test(cleanText(store.session.get('viewerId', ''))), twitch: twitch.snapshot?.() || null }),
@@ -12120,7 +12394,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.2': ["Finished rewards Twitch lists without a connected game account are claimed with the Claim button on Twitch's inventory page.","That page is visited at most every 30 minutes, only while earning on a stream Dropper chose, and the same stream is opened again afterwards.","Finished rewards behind them are no longer skipped."],
+    '4.3.3': ["Inventory visits pace Twitch's Claim buttons cleanly, match rewards by their tile text, and clear old visit state after updates.","Background tabs stay recognised longer while hidden, and a newly opened tab yields if an older switching tab answers.","Finished unclaimed rewards from ended campaigns remain visible in Claim History, and reading settings or claim records does less repeated parsing.","Built on Core 3.19.2."],
+    '4.3.2': [],
     '4.3.1': [],
     '4.3.0': [],
     '4.2.6': [],
@@ -14863,7 +15138,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.2';
+  const APP_VERSION = '4.3.3';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -14924,6 +15199,7 @@ const ExtraPotionsCore = (() => {
     const previousVersion = String(store.local.get('lastVersion', '') || '');
     if (previousVersion && previousVersion !== APP_VERSION) {
       store.session.remove('clientIntegrity');
+      store.session.remove('claimDetour');
       // The old version's navigation guard and move in flight do not carry over (3.x cleared both keys).
       const routing = store.session.get('controller', null);
       if (routing && typeof routing === 'object') store.session.set('controller', { ...routing, flight: null, guard: { events: [], blockedUntil: 0 } });
@@ -14986,7 +15262,7 @@ const ExtraPotionsCore = (() => {
       store, local, session, twitch, page, intent, tabs, log, settings: () => store.settings(), onChange: changed('claims'),
       // The selected reward with this poll's progress, so a reward that just finished is claimed on the same heartbeat.
       target: () => { const selected = controller?.snapshot().target; return selected ? (findReward(drops?.campaigns() || [], selected) || selected) : null; },
-      inventory: () => drops?.inventory() || [],
+      inventory: () => drops?.rawInventory() || [],
       onConfirmed: attempt => drops?.markClaimed(attempt), requestPoll: (reason, urgent) => drops?.request(reason, urgent),
       sitePaused,
     });
@@ -15051,7 +15327,7 @@ const ExtraPotionsCore = (() => {
         channel, game: streamGame, lastPollAt: drops.snapshot().lastPollAt, status: statusOwner.current(snapshot.status).text,
         switchingTab: tabs.isSwitchingTab(), locked: Boolean(manualLock()), background: document.hidden,
         campaigns: campaignRows({ games, order, strategy: settings.campaignStrategy, pickOrder, nextGame: controller.nextGame(), watching: channel ? streamGame : '', queue, pool, now: at, failed: Boolean(drops.snapshot().lastError) && !pool.length }),
-        deadline: eligibility?.deadline || null, eligibility, peers: tabs.peers().length, inCharge: tabs.inCharge(), unclaimed: unclaimedRewards(mergeCampaigns(pool, drops.inventory()), at),
+        deadline: eligibility?.deadline || null, eligibility, peers: tabs.peers().length, inCharge: tabs.inCharge(), unclaimed: unclaimedRewards(claims.overlayClaimed(mergeCampaigns(pool, drops.rawInventory())), at),
         creditedAt, playing: page.videoPlaying(),
       });
     }
