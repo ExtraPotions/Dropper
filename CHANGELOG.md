@@ -1,3 +1,8 @@
+## 4.3.4 — 2026-12-11
+
+- Maintenance release: no changes to features, settings or saved data.
+- Built on Core 3.19.2.
+
 ## 4.3.3 — 2026-12-03
 
 - Inventory visits pace Twitch's Claim buttons cleanly, match rewards by their tile text, and clear old visit state after updates.
