@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.4
+// @version      4.3.5
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."]
+// Dropper notes: ["After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.","The limits on those visits now count for all tabs and stay after a tab closes.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -5733,6 +5733,7 @@ const ExtraPotionsCore = (() => {
     ['controller', 'dropper-controller-v4', 'session', 'account', 'new'],
     ['switchingTab', 'dropper-switching-tab-v1', 'session', 'account', 'new'],
     ['claimDetour', 'dropper-claim-detour-v1', 'session', 'account', 'new'],
+    ['claimVisits', 'dropper-claim-visits-v1', 'local', 'account', 'new'],
   ].map(([name, key, area, scope, use]) => Object.freeze({ name, key, area, scope, use })));
   const KEY = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.key])));
   const KEY_SCOPE = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.scope])));
@@ -10417,6 +10418,8 @@ const ExtraPotionsCore = (() => {
   // The inventory visit for Twitch's own Claim button: how often, how long the page may take to show, how long it
   // stays at least (the claim step needs a moment) and at most.
   const DETOUR_EVERY_MS = 30 * 60 * 1000;
+  // After a visit that pressed nothing (no button there, or a page that never showed its rewards).
+  const DETOUR_IDLE_MS = 24 * 60 * 60 * 1000;
   const DETOUR_ARRIVE_MS = 30 * 1000;
   const DETOUR_SETTLE_MS = 15 * 1000;
   const DETOUR_MAX_MS = 3 * 60 * 1000;
@@ -10956,7 +10959,7 @@ const ExtraPotionsCore = (() => {
       };
       const named = drop => ({ id: drop.id, name: drop.name, game: drop.game, campaign: drop.campaign, campaignId: drop.campaignId, campaignKey: drop.campaignKey || '' });
       // Three visits it stayed unclaimed through (whatever its buttons looked like): left for the viewer to claim.
-      const visits = detourState().visits || {};
+      const visits = visitMemory().visits;
       const page = ready.filter(drop => { const how = route(drop); return drop.linkRequired || how === 'done' || how === 'spent'; });
       const spent = drop => route(drop) === 'spent' || (Number(visits[visitKey(drop)]) || 0) >= DETOUR_VISITS_PER_REWARD;
       state.pageClaims = page.filter(drop => !spent(drop)).map(named);
@@ -11112,9 +11115,25 @@ const ExtraPotionsCore = (() => {
     // Finished rewards only Twitch's own Claim button hands over (pageClaims): the tab in charge, while it earns on a
     // stream Dropper chose, visits the inventory page (the controller makes the move, under its own holds and guards),
     // where the inventory claim step presses the buttons of the waiting campaigns, and goes back to that stream. At
-    // most every 30 minutes. The controller holds from leaving until the stream is back, then rechecks it.
+    // most every 30 minutes, or a day after a visit with nothing to press. The controller holds from
+    // leaving until the stream is back, then rechecks it.
     const DETOUR_KEY = 'claimDetour';
     const DETOUR_VISITS_PER_REWARD = 3;
+    // When the next visit may start and how often each reward had one: the account's, so a new tab does not start
+    // over. The tab keeps a copy in case the browser refuses the shared one.
+    function visitMemory() {
+      const [shared, own] = [store.local.get('claimVisits', null), store.session.get('claimVisits', null)].map(saved => {
+        const value = saved && typeof saved === 'object' ? saved : {};
+        return { lastAt: Number(value.lastAt) || 0, nextAt: Number(value.nextAt) || 0, offset: Number(value.offset) || 0, visits: value.visits && typeof value.visits === 'object' ? value.visits : {} };
+      });
+      return own.lastAt > shared.lastAt ? own : shared;
+    }
+    function saveVisitMemory(value) { store.local.set('claimVisits', value); store.session.set('claimVisits', value); }
+    // The sweep's waiting rewards, less those another tab's visits used up since.
+    function waitingForVisit() {
+      const { visits } = visitMemory();
+      return (inventoryClaimSweepState?.pageClaims || []).filter(drop => (Number(visits[visitKey(drop)]) || 0) < DETOUR_VISITS_PER_REWARD);
+    }
     const visitKey = drop => cleanText(drop?.id || `${drop?.campaignId || drop?.campaign || ''}:${drop?.name || ''}`).toLowerCase();
     const CHANNEL = /^[a-z0-9_]{1,25}$/;
     function detourState() { const saved = store.session.get(DETOUR_KEY, null); return saved && typeof saved === 'object' ? saved : {}; }
@@ -11231,7 +11250,10 @@ const ExtraPotionsCore = (() => {
       return false;
     }
     function endDetour(saved, now, why, extra = {}) {
-      store.session.set(DETOUR_KEY, { lastAt: Number(saved.lastAt) || now, endedAt: now, offset: Number(saved.offset) || 0, visits: saved.visits || {}, ...extra });
+      const memory = visitMemory(), startedAt = Number(saved.startedAt) || 0;
+      const pressed = claimLedger().snapshot().some(record => String(record.key).endsWith(':page') && Number(record.at) >= startedAt);
+      if (pressed && memory.lastAt === startedAt) saveVisitMemory({ ...memory, nextAt: startedAt + DETOUR_EVERY_MS });
+      store.session.set(DETOUR_KEY, { lastAt: Number(saved.lastAt) || now, endedAt: now, ...extra });
       logActivity('claim-detour', why === 'back' ? 'Back on the stream after Twitch\'s inventory' : 'Inventory visit ended', { why, stayedMs: saved.arrivedAt ? now - saved.arrivedAt : 0 });
     }
     // What the visit asks of the caller now: 'go' (the controller moves there; detourBegin once it did), 'hold',
@@ -11259,7 +11281,7 @@ const ExtraPotionsCore = (() => {
           // Another tab took charge meanwhile: this one stays where it is.
           if (!isAutoRoutingController()) { endDetour({ ...saved, arrivedAt }, now, 'not-in-charge'); return { action: '' }; }
           store.session.set(DETOUR_KEY, { ...saved, arrivedAt, phase: 'return', returnAt: now });
-          logActivity('claim-detour', 'Going back to the stream from Twitch\'s inventory', { why: stayed >= DETOUR_MAX_MS ? 'time-limit' : 'claimed', stayedMs: stayed });
+          logActivity('claim-detour', 'Going back to the stream from Twitch\'s inventory', { why: stayed >= DETOUR_MAX_MS ? 'time-limit' : 'no-button-left', stayedMs: stayed });
           return { action: 'return', url: `https://www.twitch.tv/${channel}` };
         }
         // A still page sends no changes to wake the claim step, so each heartbeat of the visit asks for a look.
@@ -11268,12 +11290,11 @@ const ExtraPotionsCore = (() => {
       }
       const channel = cleanText(stream).toLowerCase();
       if (!settings.claimDrops || sitePaused() || !isAutoRoutingController() || state !== 'earning' || !CHANNEL.test(channel) || watchingLogin() !== channel) return { action: '' };
-      const waiting = inventoryClaimSweepState?.pageClaims || [];
-      if (!waiting.length || now - Number(saved.lastAt || 0) < DETOUR_EVERY_MS) return { action: '' };
+      if (!waitingForVisit().length || now < visitMemory().nextAt || now - Number(saved.lastAt || 0) < DETOUR_EVERY_MS) return { action: '' };
       return { action: 'go', url: INVENTORY_URL, channel };
     }
     function detourBegin(channel, now = Date.now()) {
-      const login = cleanText(channel).toLowerCase(), waiting = inventoryClaimSweepState?.pageClaims || [];
+      const login = cleanText(channel).toLowerCase(), waiting = waitingForVisit();
       if (!CHANNEL.test(login)) return false;
       const seen = new Set(), all = [];
       for (const drop of waiting) {
@@ -11281,19 +11302,23 @@ const ExtraPotionsCore = (() => {
         const key = (item.id || item.name).toLowerCase();
         if (key && !seen.has(key)) { seen.add(key); all.push(item); }
       }
-      const saved = detourState(), offset = all.length > INVENTORY_VISIT_CAMPAIGNS ? (Number(saved.offset) || 0) % all.length : 0;
+      const memory = visitMemory(), offset = all.length > INVENTORY_VISIT_CAMPAIGNS ? memory.offset % all.length : 0;
       const campaigns = [...all.slice(offset), ...all.slice(0, offset)].slice(0, INVENTORY_VISIT_CAMPAIGNS);
-      // Each reward of the campaigns this visit looks for counts one visit; rewards claimed since are gone from the list.
-      const visits = { ...(saved.visits || {}) }, looked = new Set(campaigns.map(item => (item.id || item.name).toLowerCase()));
-      for (const drop of waiting) if (looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase())) visits[visitKey(drop)] = (Number(visits[visitKey(drop)]) || 0) + 1;
-      const known = [...waiting, ...(inventoryClaimSweepState?.pageSpent || [])];
-      for (const key of Object.keys(visits)) if (!known.some(drop => visitKey(drop) === key)) delete visits[key];
+      // Each reward of the campaigns this visit looks for counts one visit.
+      const visits = { ...memory.visits }, looked = new Set(campaigns.map(item => (item.id || item.name).toLowerCase()));
+      for (const drop of waiting) if (looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase())) {
+        const key = visitKey(drop), count = (Number(visits[key]) || 0) + 1;
+        delete visits[key]; visits[key] = count; // the newest last, so the cut below drops the oldest
+      }
+      // Kept even when a reward is missing from one list: Twitch's lists come back incomplete at times.
+      // A day's wait until a button is pressed (endDetour).
+      saveVisitMemory({ lastAt: now, nextAt: now + DETOUR_IDLE_MS, offset: offset + campaigns.length, visits: Object.fromEntries(Object.entries(visits).slice(-500)) });
       const inVisit = drop => looked.has(cleanText(drop.campaignId || drop.campaign).toLowerCase());
       const reward = drop => ({ id: cleanText(drop.id), name: cleanText(drop.name), game: cleanText(drop.game), campaignId: cleanText(drop.campaignId), campaignKey: cleanText(drop.campaignKey), campaign: cleanText(drop.campaign) });
       const rewards = waiting.filter(inVisit).map(reward), skip = (inventoryClaimSweepState?.pageSpent || []).filter(inVisit).map(reward);
       anonymousClaimBackoff.drop = { streak: 0, until: 0 };
       lastInventoryDropClickAt = 0;
-      store.session.set(DETOUR_KEY, { active: true, phase: 'visit', startedAt: now, lastAt: now, channel: login, campaigns, rewards, skip, offset: offset + campaigns.length, visits });
+      store.session.set(DETOUR_KEY, { active: true, phase: 'visit', startedAt: now, lastAt: now, channel: login, campaigns, rewards, skip });
       logActivity('claim-detour', `Opening Twitch's inventory to claim ${waiting.length} reward${waiting.length === 1 ? '' : 's'}`, { rewards: waiting.length, from: login });
       return true;
     }
@@ -12394,7 +12419,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.4': ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."],
+    '4.3.5': ["After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.","The limits on those visits now count for all tabs and stay after a tab closes.","Built on Core 3.19.2."],
+    '4.3.4': [],
     '4.3.3': [],
     '4.3.2': [],
     '4.3.1': [],
@@ -15139,7 +15165,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.4';
+  const APP_VERSION = '4.3.5';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;

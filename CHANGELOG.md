@@ -1,3 +1,9 @@
+## 4.3.5 — 2026-12-13
+
+- After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.
+- The limits on those visits now count for all tabs and stay after a tab closes.
+- Built on Core 3.19.2.
+
 ## 4.3.4 — 2026-12-11
 
 - Maintenance release: no changes to features, settings or saved data.
