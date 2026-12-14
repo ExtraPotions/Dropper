@@ -1,3 +1,8 @@
+## 4.3.6 — 2026-12-13
+
+- Maintenance release: no changes to features, settings or saved data.
+- Built on Core 3.19.2.
+
 ## 4.3.5 — 2026-12-13
 
 - After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.

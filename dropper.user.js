@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.5
+// @version      4.3.6
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.","The limits on those visits now count for all tabs and stay after a tab closes.","Built on Core 3.19.2."]
+// Dropper notes: ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -12419,7 +12419,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.5': ["After a visit to Twitch's inventory page with nothing to claim, the next one waits a day instead of 30 minutes.","The limits on those visits now count for all tabs and stay after a tab closes.","Built on Core 3.19.2."],
+    '4.3.6': ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."],
+    '4.3.5': [],
     '4.3.4': [],
     '4.3.3': [],
     '4.3.2': [],
@@ -15165,7 +15166,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.5';
+  const APP_VERSION = '4.3.6';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -15432,6 +15433,7 @@ const ExtraPotionsCore = (() => {
       paused: () => Boolean(intent.snapshot().paused),
       // Page loads of an inventory visit for Twitch's Claim button: not the viewer opening Twitch.
       visiting: () => claims.detourVisiting(),
+      inCharge: () => tabs.inCharge(),
       pause: () => { page.sync(); intent.pause(true); const video = document.querySelector('video'); if (video && !video.paused) { try { video.pause(); } catch (_) { /* the player refused */ } } ui?.render(); },
       resume: () => { if (!page.resume(true)) intent.resume({ explicit: true }); ui?.render(); },
       diagnostics: () => ui?.diagnostics() || {},
