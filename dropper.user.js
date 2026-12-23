@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.6
+// @version      4.3.7
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."]
+// Dropper notes: ["A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.","After a failed start attempt, bringing the tab into view begins those rechecks sooner if the player still has not loaded and no progress was credited recently.","The status shows when a stream has not started in a hidden window instead of showing it as earning.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -7927,6 +7927,8 @@ const ExtraPotionsCore = (() => {
     let status = '';
     // The last earning-health diagnosis, for the card label (not saved).
     let diagnosis = '';
+    // tick() calls so far, and the one that last read a player with `unstarted` rechecks as unloaded (not saved).
+    let ticks = 0, unstartedSeen = -1;
     const lower = value => cleanText(value).toLowerCase();
     const setStatus = text => { status = cleanText(text); };
     const login = () => lower(page.login());
@@ -8442,6 +8444,18 @@ const ExtraPotionsCore = (() => {
       if (allowed.length && channel && !allowed.includes(channel) && !verified) {
         return go(CONTROLLER_STATES.FIND, { failed: failedWith(session, channel), stream: '', evidence: null, verification: null, deadlineAt: 0 }, `Verified session invalidated · ${channel} is not verified for ${target.campaign || target.game}`);
       }
+      const health = page.health?.() || {};
+      // An unloaded player cannot earn, so a background window buys it no patience: Twitch's credit decides as it
+      // does in front (Desktop Vivaldi, 2026-12-23: held 41 minutes at 1/30 in a hidden window).
+      const notStarted = health.loaded === false;
+      const resetRecovery = { stage: 0, startedAt: 0, lastCheckAt: 0 };
+      // An unloaded player's own rechecks (`unstarted`, below) stand only while every tick since has read it unloaded.
+      // A loaded reading ends them, also on a tick the graces below cut short, and so does a tick that never got
+      // here (a hold, another tab in charge, a page load): a stream that starts playing gets its own, from the first.
+      if (session.recovery?.unstarted) {
+        if (notStarted && unstartedSeen === ticks - 1) unstartedSeen = ticks;
+        else session = write({ ...session, recovery: resetRecovery });
+      }
       const streamLive = gqlOfflineConfirmed(session, at) ? false : info.live;
       if (!channel || streamLive === false) {
         const since = session.offlineSince || at;
@@ -8461,50 +8475,75 @@ const ExtraPotionsCore = (() => {
       }
       if (session.mismatchSince) session = write({ ...session, mismatchSince: 0 });
 
-      const health = page.health?.() || {};
       const creditedAt = Number(store.session.get('creditedProgressAt', 0)) || 0;
       const creditedRecently = Boolean(creditedAt && Number(target.currentMinutes || 0) > 0 && at - creditedAt <= CONTROLLER_TIMING.unhealthyDelayed);
+      // The start help failed and the window has shown the stream for the settle time, still unloaded and uncredited:
+      // Twitch leaves it so (same day: 106 seconds), so the two rechecks below start now and not after the stall time.
+      const shownUnstarted = notStarted && Number(health.unstartedShownMs) >= CONTROLLER_TIMING.settle && !creditedRecently;
       // A paused reading nobody asked for is not a sign of a broken stream (iPad: credited throughout), so it gets
       // the same patient credit limits as a playing one.
       const readsPaused = health.playback === 'paused' && health.pauseReason !== 'viewer';
       const healthy = Boolean((info.live && (health.playing || readsPaused) && gameMatches) || creditedRecently);
       const anchor = Math.max(session.earningStartedAt || session.enteredAt || 0, creditedAt);
-      const diagnosis = DropperActiveViewing.recoveryDiagnosis({
+      const reading = {
         // A paused reading alone never ends a verified stream: Twitch's credit decides (the stall checks below).
         login: channel, live: true, gameMatches, playback: health.playback === 'paused' && health.pauseReason !== 'viewer' ? 'unknown' : health.playback || 'unknown', pauseReason: health.pauseReason || '',
         visibilityState: health.visibilityState, pictureInPicture: health.pictureInPicture, backgrounded: health.backgrounded,
         foregroundGraceRemainingMs: health.foregroundGraceRemainingMs, campaignVerified: true,
         inVerificationGrace: at - (session.earningStartedAt || session.enteredAt || at) < CONTROLLER_TIMING.firstWatchGrace,
         progressAgeMs: anchor ? at - anchor : 0,
-      }, healthy ? { delayedMs: CONTROLLER_TIMING.healthyDelayed, stalledMs: CONTROLLER_TIMING.healthyStalled } : { delayedMs: CONTROLLER_TIMING.unhealthyDelayed, stalledMs: CONTROLLER_TIMING.unhealthyStalled });
-      diagnosisCode(diagnosis.code);
-      const resetRecovery = { stage: 0, startedAt: 0, lastCheckAt: 0 };
-      if (diagnosis.code !== 'credit-stalled' && session.recovery?.stage) session = write({ ...session, recovery: resetRecovery });
+      };
+      const limits = healthy ? { delayedMs: CONTROLLER_TIMING.healthyDelayed, stalledMs: CONTROLLER_TIMING.healthyStalled } : { delayedMs: CONTROLLER_TIMING.unhealthyDelayed, stalledMs: CONTROLLER_TIMING.unhealthyStalled };
+      // `plain` is the reading every stream got in 4.3.6. An unloaded player gets its own: no background patience;
+      // and a page that shows no category is not on another game, nor is a failed or ended player left at once
+      // there as it is beside its category. Twitch's credit decides in both.
+      const plain = DropperActiveViewing.recoveryDiagnosis(reading, limits);
+      const unknownGame = gameMatches ? {} : { gameMatches: undefined, playback: ['error', 'ended'].includes(reading.playback) ? 'unknown' : reading.playback };
+      const diagnosis = notStarted ? DropperActiveViewing.recoveryDiagnosis({ ...reading, backgrounded: false, ...unknownGame }, limits) : plain;
+      // A stream that has not started in a hidden window cannot earn; say so instead of "Earning" or blaming Twitch's credit.
+      const unstartedText = notStarted && health.backgrounded ? `Stream has not started in the hidden window · Holding ${channel}` : '';
+      diagnosisCode(shownUnstarted ? 'credit-stalled' : unstartedText && ['healthy', 'verification-grace'].includes(diagnosis.code) ? 'credit-delayed-background' : diagnosis.code);
+      // Whose rechecks run on this tick. A stream stalled on 4.3.6's clock gets 4.3.6's, two by the clock, so no
+      // stream is left later than 4.3.6 left it. An unloaded player 4.3.6 would keep gets its own (`unstarted`), and
+      // those wait for Twitch's answers. Rechecks of one kind end where the other applies: the stream starts on
+      // those from the first.
+      const own = notStarted && plain.code !== 'credit-stalled';
+      const otherKind = notStarted && Boolean(session.recovery?.unstarted) !== own;
+      if (session.recovery?.stage && (otherKind || (diagnosis.code !== 'credit-stalled' && !shownUnstarted))) session = write({ ...session, recovery: resetRecovery });
       if (diagnosis.code === 'playback-stopped' || diagnosis.code === 'playback-error') {
         return go(CONTROLLER_STATES.FIND, { failed: failedWith(session, channel), stream: '', recovery: resetRecovery, deadlineAt: 0 }, `Playback stopped on ${channel}`);
       }
       const holding = { 'credit-delayed-background': `Twitch credit delayed in background · Holding ${channel}`, 'foreground-revalidation-grace': 'Browser active again · Rechecking Twitch credit', 'credit-delayed': `Twitch credit delayed · Holding ${channel}`, buffering: `Playback buffering · Holding ${channel}` }[diagnosis.code];
-      // A stream that never loaded in a hidden window cannot earn; say so instead of blaming Twitch's credit.
-      if (holding) { setStatus(diagnosis.code === 'credit-delayed-background' && health.loaded === false ? `Stream has not started in the hidden window · Holding ${channel}` : holding); return false; }
+      if (holding && !shownUnstarted) { setStatus(unstartedText || holding); return false; }
       const stallMs = healthy ? CONTROLLER_TIMING.healthyStalled : CONTROLLER_TIMING.unhealthyStalled;
-      if (diagnosis.code === 'credit-stalled' && anchor && at - anchor >= stallMs) {
+      if (shownUnstarted || (diagnosis.code === 'credit-stalled' && anchor && at - anchor >= stallMs)) {
         const stage = Number(session.recovery?.stage || 0);
         if (!stage) {
           requestPoll('stall-recovery-recheck', true);
-          write({ ...session, recovery: { stage: 1, startedAt: at, lastCheckAt: at } });
+          write({ ...session, recovery: { stage: 1, startedAt: at, lastCheckAt: at, ...(own ? { unstarted: true } : {}) } });
+          if (own) unstartedSeen = ticks;
           setStatus('Credit stalled · Rechecking Twitch before switching');
           return false;
         }
-        if (stage === 1 && at - Number(session.recovery.startedAt || at) >= CONTROLLER_TIMING.stallRecheck) {
+        // An unloaded player's own rechecks end a stream 4.3.6 kept, on Twitch's word, so each has to come back
+        // readable: one that was paused or failed is no recheck. Twitch saying there is no reward session is an
+        // answer. Any other reply counts only beside a count of the reward's minutes read since it was asked for.
+        const answered = since => {
+          if (!session.recovery.unstarted) return true;
+          const poll = data.session?.() || null;
+          if (!poll || lower(poll.channel) !== channel || !(Number(poll.at) > since)) return false;
+          return ['absent', 'inactive'].includes(poll.responseStatus) || (['ok', 'unidentified', 'shape-changed'].includes(poll.responseStatus) && Number(data.progressReadAt?.(target)) > since);
+        };
+        if (stage === 1 && at - Number(session.recovery.startedAt || at) >= CONTROLLER_TIMING.stallRecheck && answered(Number(session.recovery.startedAt) || at)) {
           requestPoll('stall-recovery-final-check', true);
           write({ ...session, recovery: { ...session.recovery, stage: 2, lastCheckAt: at } });
           setStatus('Credit still stalled · Final Twitch check');
           return false;
         }
-        if (stage < 2 || at - Number(session.recovery.lastCheckAt || at) < CONTROLLER_TIMING.stallRecheck) return false;
+        if (stage < 2 || at - Number(session.recovery.lastCheckAt || at) < CONTROLLER_TIMING.stallRecheck || !answered(Number(session.recovery.lastCheckAt) || at)) return false;
         return go(CONTROLLER_STATES.FIND, { failed: failedWith(session, channel), stream: '', recovery: resetRecovery, deadlineAt: 0 }, `No credited progress from ${channel} after two Twitch rechecks`);
       }
-      setStatus(target.currentMinutes == null ? `Earning ${target.name || 'Drop'} on ${channel}` : `Earning ${target.name || 'Drop'} · ${target.currentMinutes}/${target.requiredMinutes} min`);
+      setStatus(unstartedText || (target.currentMinutes == null ? `Earning ${target.name || 'Drop'} on ${channel}` : `Earning ${target.name || 'Drop'} · ${target.currentMinutes}/${target.requiredMinutes} min`));
       return false;
     }
 
@@ -8568,6 +8607,7 @@ const ExtraPotionsCore = (() => {
     // One step. Only the tab in charge acts; others observe.
     function tick(reason = 'heartbeat') {
       const at = now();
+      ticks += 1;
       const loop = recoveryState(at);
       if (loop.suspended) { setStatus(HOLD_TEXT['recovery-paused']); return false; }
       if (!inCharge()) return false;
@@ -10112,11 +10152,14 @@ const ExtraPotionsCore = (() => {
     function health() {
       const attention = browserAttentionSnapshot();
       const viewing = viewingIntent.snapshot();
+      // The controller also reads this between heartbeats: a stream seen started here ends its start try too.
+      const loaded = streamStarted();
+      if (loaded && reveal.unstarted) endStartTry();
       return {
         playing: streamVideoIsPlaying(), playback: viewing.playback || 'unknown', pauseReason: viewing.pauseReason || '',
         visibilityState: attention.visibilityState, pictureInPicture: Boolean(document.pictureInPictureElement),
         backgrounded: attention.backgrounded, foregroundGraceRemainingMs: attention.foregroundGraceRemainingMs,
-        loaded: streamLoaded(),
+        loaded, unstartedShownMs: reveal.unstarted && reveal.login === watchingLogin() ? unstartedShown.ms : 0,
       };
     }
     const streams = () => (isDirectoryCategoryPage() ? collectDirectoryStreamCandidates(wantedGame(), '') : []);
@@ -10134,7 +10177,11 @@ const ExtraPotionsCore = (() => {
     const ROUTE_FOLLOW_MS = 8000, REVEAL_AFTER_MS = 3000, REVEAL_FOR_MS = 30000, REVEAL_WINDOW_MS = 120000;
     // A page loaded while hidden (a reload, or Twitch not following an in-page move) needs the same start help.
     let routedAt = Date.now();
-    let reveal = { on: false, since: 0, tries: 0 };
+    // unstarted: a try was made for the channel `login` and its stream has not loaded since.
+    let reveal = { on: false, since: 0, tries: 0, unstarted: false, login: '' };
+    // How long the window has now shown such a stream, as of the last heartbeat. Twitch does not start it then
+    // either (Desktop Vivaldi, 2026-12-23: shown for 106 seconds); the controller leaves it for a page load.
+    let unstartedShown = { since: 0, ms: 0 };
     // The browser's own reading, whatever the page has been told.
     function trulyHidden() {
       try { return Boolean(Object.getOwnPropertyDescriptor(window.Document.prototype, 'hidden').get.call(document)); } catch (_) { return Boolean(document.hidden); }
@@ -10153,7 +10200,7 @@ const ExtraPotionsCore = (() => {
         ? `try{Object.defineProperty(document,"hidden",{configurable:true,get:function(){return false}});Object.defineProperty(document,"visibilityState",{configurable:true,get:function(){return "visible"}});window.__tdhReveal=1;document.dispatchEvent(new Event("visibilitychange"));}catch(e){}`
         : `try{delete document.hidden;delete document.visibilityState;window.__tdhReveal=0;document.dispatchEvent(new Event("visibilitychange"));}catch(e){}`;
       // Set before the page code runs: its visibilitychange event re-enters the hidden-start check synchronously.
-      reveal = { ...reveal, on, since: on ? Date.now() : 0, tries: reveal.tries + (on ? 1 : 0) };
+      reveal = { ...reveal, on, since: on ? Date.now() : 0, tries: reveal.tries + (on ? 1 : 0), unstarted: on || reveal.unstarted, login: on ? watchingLogin() : reveal.login };
       runInPage(code);
       try { if (pageWindow.__tdhReveal !== mark && typeof pageWindow.eval === 'function') pageWindow.eval(code); } catch (_) {}
       logActivity('playback', on ? 'Page reads visible so the stream can start' : 'Page reading given back', { why });
@@ -10162,7 +10209,20 @@ const ExtraPotionsCore = (() => {
       const video = streamVideoElement();
       return Boolean(video && (video.readyState > 0 || video.currentTime > 0));
     }
+    // A second video is normal on a playing page (device reports, 2026-12-23) and which comes first is not known,
+    // so a video that plays anywhere on the page counts as the stream having started.
+    function streamStarted() {
+      return streamLoaded() || [...document.querySelectorAll('video')].some(video => streamVideoIsPlaying(video));
+    }
+    function endStartTry() {
+      reveal = { ...reveal, unstarted: false, login: '' };
+      unstartedShown = { since: 0, ms: 0 };
+    }
     function helpHiddenStreamStart(now) {
+      // The try belongs to the channel it was made for: another channel in the same page starts from nothing.
+      if (reveal.unstarted && (streamStarted() || reveal.login !== watchingLogin())) endStartTry();
+      const since = reveal.unstarted && !trulyHidden() ? unstartedShown.since || now : 0;
+      unstartedShown = { since, ms: since ? now - since : 0 };
       if (reveal.on) {
         const why = !trulyHidden() ? 'shown' : streamVideoIsPlaying() ? 'playing' : now - reveal.since >= REVEAL_FOR_MS ? 'timeout' : '';
         if (why) setReveal(false, why);
@@ -10181,7 +10241,8 @@ const ExtraPotionsCore = (() => {
         window.dispatchEvent(new window.PopStateEvent('popstate', { state: history.state }));
       } catch (_) { assign(url); return false; }
       routedAt = Date.now();
-      reveal = { ...reveal, tries: 0 };
+      reveal = { ...reveal, tries: 0, unstarted: false, login: '' };
+      unstartedShown = { since: 0, ms: 0 };
       logActivity('navigation', 'Moved inside the open page while the window is hidden', { to: target.pathname });
       setTimeout(() => {
         if (sitePaused() || document.title !== title || locationKey() !== `${target.origin}${target.pathname}${target.search}`) return;
@@ -11365,6 +11426,11 @@ const ExtraPotionsCore = (() => {
   const dropsOf = campaign => campaign?.timeBasedDrops || campaign?.drops || [];
   const gameOf = campaign => cleanText(campaign?.game?.displayName || campaign?.game?.name || '');
   const knownMinutes = value => value == null || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0 ? null : Number(value);
+  // What progressReadAt goes by is held to the inventory's standard (inventoryResponseState): a reply without an
+  // error, every row an object with a text ID, and a counter that is a number.
+  const errorFree = row => !(Array.isArray(row?.errors) && row.errors.length);
+  const rowKey = row => (row && typeof row === 'object' && !Array.isArray(row) && typeof row.id === 'string' ? cleanText(row.id).toLowerCase() : '');
+  const countedMinutes = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
   // The reward Twitch says this channel is crediting (DropCurrentSessionContext), matched to a known campaign.
   function parseSessionDrop(result, campaignList) {
@@ -11513,6 +11579,9 @@ const ExtraPotionsCore = (() => {
     // the in-progress list and the campaign list carries no progress, so this is the only sign that it is done.
     let earned = new Map();
     let rewardList = [], rewardProgress = new Map(), rewardProgressAt = 0;
+    // For progressReadAt: Twitch's reward progress list as last read and whether it came whole, and when rawInventory
+    // was read, set with it so the two cannot part.
+    let rewardProgressRows = [], rewardProgressWhole = false, rawInventoryAt = 0;
     const rewardGames = new Map();
     let lastPollAt = 0, nextPollAt = now() + POLL_STARTUP_QUIET_MS, pendingReason = 'startup', inFlight = false, errorStreak = 0, lastError = '', dashboardAt = 0, dashboardWithheldAt = 0, dashboardBlockedUntil = 0;
     const target = () => controller()?.snapshot().target || null;
@@ -11553,11 +11622,38 @@ const ExtraPotionsCore = (() => {
       rewardList = list.filter(campaign => campaign && typeof campaign === 'object' && campaign.id);
       return true;
     }
-    function acceptRewardProgress(list, at) {
+    function acceptRewardProgress(list, at, sound = true) {
       if (!Array.isArray(list)) return false;
       rewardProgress = new Map(list.filter(campaign => campaign?.id && Array.isArray(campaign.rewardGroups)).map(campaign => [String(campaign.id), campaign.rewardGroups]));
       rewardProgressAt = at;
+      rewardProgressRows = list;
+      rewardProgressWhole = sound && list.every(campaign => rowKey(campaign) && Array.isArray(campaign.rewardGroups));
       return true;
+    }
+    // When Twitch last gave its own count of one reward's watched minutes, or 0 if its latest list did not. A count is
+    // Twitch's number for that reward and nothing else. The list came whole (no error in the reply, a text ID on
+    // every row); one row in it, and no more, reads as the reward's campaign, and one row in that as the reward,
+    // each under its exact ID; and the counter is a number. A campaign or reward missing from the list is no count:
+    // its minutes may be kept where this does not look. A reward campaign's counts come in its own list.
+    function progressReadAt(reward) {
+      // An ID that will not even turn into text stops the reading: that is no count either.
+      try { return countReadAt(reward); } catch (_) { return 0; }
+    }
+    function countReadAt(reward) {
+      const key = cleanText(reward?.campaignKey || reward?.campaignId).toLowerCase(), id = cleanText(reward?.id);
+      if (!key || !id) return 0;
+      // Loose to find what may be the row, strict to take it: the only row that reads as wanted, under its exact ID.
+      const only = (rows, reads, exact) => { const found = rows.filter(reads); return found.length === 1 && exact(found[0]) ? found[0] : null; };
+      const isCampaign = row => cleanText(row?.id).toLowerCase() === key;
+      const campaignIn = rows => only(rows, isCampaign, row => typeof row.id === 'string' && row.id.toLowerCase() === key);
+      const counted = (rows, wanted) => countedMinutes(only(rows, row => cleanText(row?.id) === wanted, row => row.id === wanted)?.self?.currentMinutesWatched);
+      if (rewardProgressRows.some(isCampaign) || rewardList.some(isCampaign)) {
+        const groups = rewardProgressWhole ? campaignIn(rewardProgressRows)?.rewardGroups : null;
+        return groups && counted(groups, id.replace(/:\d+$/, '')) ? rewardProgressAt : 0;
+      }
+      if (!rawInventory.every(rowKey)) return 0;
+      const drops = dropsOf(campaignIn(rawInventory));
+      return Array.isArray(drops) && counted(drops, id) ? rawInventoryAt : 0;
     }
     // After the main poll and apart from it, so a failure here never costs the Drops data. One category search per
     // poll at most; progress every poll while a reward campaign is the selected one, otherwise every five minutes.
@@ -11580,7 +11676,7 @@ const ExtraPotionsCore = (() => {
         const active = wanted.some(campaign => String(campaign.id).toLowerCase() === selected);
         if (rewardProgressAt && !active && at - rewardProgressAt < REWARD_PROGRESS_MS) return;
         const rows = await twitch.request([{ op: 'rewardInventory' }]);
-        acceptRewardProgress(rows[0]?.data?.currentUser?.inventory?.viewerRewardDropCampaignsInProgress, at);
+        acceptRewardProgress(rows[0]?.data?.currentUser?.inventory?.viewerRewardDropCampaignsInProgress, at, errorFree(rows[0]));
       } catch (error) {
         log('reward-campaign', 'Reward campaign data unavailable', { message: cleanText(error?.message || error).slice(0, 160) });
       }
@@ -11640,7 +11736,7 @@ const ExtraPotionsCore = (() => {
       }
       claims?.nativeEvidence(row?.data?.currentUser?.inventory, result.campaigns);
       inProgressKeys = new Set(result.campaigns.map(campaignKey).filter(Boolean));
-      rawInventory = result.campaigns;
+      rawInventory = result.campaigns; rawInventoryAt = at;
       inventory = result.campaigns.filter(campaign => {
         const current = campaigns.state(campaign, null, at);
         if (current.reason === 'expired') campaigns.markCompleted(campaignKey(campaign), { id: campaign?.id, name: campaign?.name, game: gameOf(campaign), startAt: campaign?.startAt, endAt: campaign?.endAt, source: 'campaign-ended', status: 'expired' });
@@ -11904,7 +12000,7 @@ const ExtraPotionsCore = (() => {
     }
 
     return Object.freeze({
-      campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
+      campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, progressReadAt, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
       channelDiscovery: key => channelDiscovery.has(key) && detailsMissed(key), detailsMissed, poll, heartbeat, request, markClaimed, interval, ingest,
       snapshot: () => ({ inventoryHealth, haveInventory, lastPollAt, nextPollAt, errorStreak, lastError, dashboardAt, details: details.size, session: sessionNote, earnedRewards: earned.size,
         viewerId: /^\d{1,32}$/.test(cleanText(store.session.get('viewerId', ''))), twitch: twitch.snapshot?.() || null }),
@@ -12419,7 +12515,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.6': ["Maintenance release: no changes to features, settings or saved data.","Built on Core 3.19.2."],
+    '4.3.7': ["A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.","After a failed start attempt, bringing the tab into view begins those rechecks sooner if the player still has not loaded and no progress was credited recently.","The status shows when a stream has not started in a hidden window instead of showing it as earning.","Built on Core 3.19.2."],
+    '4.3.6': [],
     '4.3.5': [],
     '4.3.4': [],
     '4.3.3': [],
@@ -15166,7 +15263,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.6';
+  const APP_VERSION = '4.3.7';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -15298,7 +15395,7 @@ const ExtraPotionsCore = (() => {
     drops = createDrops({ store, twitch, campaigns, claims, campaignsPage, page, cookie: readCookie, log, controller: () => controller, onChange: changed('drops') });
     controller = createController({
       store, campaigns, page, intent, log,
-      data: { campaigns: () => drops.campaigns(), session: () => drops.session(), detailsMissed: key => drops.detailsMissed(key), channelDiscovery: key => drops.channelDiscovery(key) },
+      data: { campaigns: () => drops.campaigns(), session: () => drops.session(), progressReadAt: reward => drops.progressReadAt(reward), detailsMissed: key => drops.detailsMissed(key), channelDiscovery: key => drops.channelDiscovery(key) },
       requestPoll: (reason, urgent) => drops.request(reason, urgent),
       navigate: (url, reason) => { page.noteNavigation(url, reason); page.open(url); },
       slugFor: target => page.slugFor(target),

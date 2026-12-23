@@ -1,3 +1,10 @@
+## 4.3.7 — 2026-12-22
+
+- A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.
+- After a failed start attempt, bringing the tab into view begins those rechecks sooner if the player still has not loaded and no progress was credited recently.
+- The status shows when a stream has not started in a hidden window instead of showing it as earning.
+- Built on Core 3.19.2.
+
 ## 4.3.6 — 2026-12-13
 
 - Maintenance release: no changes to features, settings or saved data.
