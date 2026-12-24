@@ -1,3 +1,9 @@
+## 4.3.9 — 2026-12-24
+
+- A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.
+- On Kick, coming back to the tab checks the stream again even when an earlier check is still waiting for its answer.
+- Built on Core 3.19.2.
+
 ## 4.3.8 — 2026-12-23
 
 - A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.

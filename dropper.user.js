@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.8
+// @version      4.3.9
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.","A stream you open yourself in a background tab is unchanged: it starts when you bring the tab into view.","Diagnostics record how far the player had loaded at each start attempt in a hidden tab.","Built on Core 3.19.2."]
+// Dropper notes: ["A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.","On Kick, coming back to the tab checks the stream again even when an earlier check is still waiting for its answer.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -11130,6 +11130,9 @@ const ExtraPotionsCore = (() => {
       const now = Date.now();
       if (!drop?.dropInstanceID || now - lastDropAt < 1200) return;
       if ((drop.currentMinutes || 0) < (drop.requiredMinutes || Infinity)) return;
+      // As in the sweep: for a game account Twitch lists as not connected the request succeeds and claims nothing.
+      const campaign = drop.campaignObject;
+      if (campaign?.self?.isAccountConnected === false || campaign?.isAccountConnected === false) return;
 
       const endMs = parseTime(drop.campaignEndAt || drop.dropEndAt);
       if (endMs && endMs <= now) return;
@@ -12561,7 +12564,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.8': ["A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.","A stream you open yourself in a background tab is unchanged: it starts when you bring the tab into view.","Diagnostics record how far the player had loaded at each start attempt in a hidden tab.","Built on Core 3.19.2."],
+    '4.3.9': ["A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.","On Kick, coming back to the tab checks the stream again even when an earlier check is still waiting for its answer.","Built on Core 3.19.2."],
+    '4.3.8': [],
     '4.3.7': [],
     '4.3.6': [],
     '4.3.5': [],
@@ -15310,7 +15314,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.8';
+  const APP_VERSION = '4.3.9';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -15840,7 +15844,7 @@ const ExtraPotionsCore = (() => {
       slug: '', channel: null, channelAt: 0, channelFailed: '', counting: null, countingAt: 0, countingFor: '', progressAvailable: false,
       credit: { id: '', minutes: null, at: 0 }, searching: false, notice: '',
     };
-    let ui = null, timer = 0, busy = false;
+    let ui = null, timer = 0, busy = false, owed = false;
     const changed = () => ui?.render();
     let sessionCookie = '', viewer = '', viewerCheckedAt = 0, remoteHold = false, pausedVideo = null;
     const account = () => viewer && readCookie('session_token') === sessionCookie ? viewer : '';
@@ -15997,8 +16001,10 @@ const ExtraPotionsCore = (() => {
     let signedIn = false, retrySearchAt = 0;
     const unavailable = new Map();
     async function heartbeat(force = false) {
-      if (busy) return;
+      // A check asked for while another is out (coming back to the tab) is made on the next heartbeat.
+      if (busy) { owed ||= force; return; }
       busy = true;
+      force ||= owed; owed = false;
       try {
         const accountChanged = await refreshViewer();
         const authenticated = kick.signedIn();
