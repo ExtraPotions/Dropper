@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.7
+// @version      4.3.8
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.","After a failed start attempt, bringing the tab into view begins those rechecks sooner if the player still has not loaded and no progress was credited recently.","The status shows when a stream has not started in a hidden window instead of showing it as earning.","Built on Core 3.19.2."]
+// Dropper notes: ["A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.","A stream you open yourself in a background tab is unchanged: it starts when you bring the tab into view.","Diagnostics record how far the player had loaded at each start attempt in a hidden tab.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -10171,8 +10171,9 @@ const ExtraPotionsCore = (() => {
     }
     // A stream Dropper opens while the window is hidden never starts by itself (Desktop Vivaldi, 2026-11-21, live):
     // Twitch's player waits until the page reads as visible, and in a document that was never shown not even that
-    // starts it. What works: stay in the open document by moving through Twitch's own router, let the page read as
-    // visible until the player has loaded, then give the true reading back; the stream keeps playing after that.
+    // starts it (readyHiddenMedia below says why). What works: stay in the open document by moving through Twitch's
+    // own router, let the page read as visible until the player has loaded, then give the true reading back; the
+    // stream keeps playing after that.
     // A move becomes a page load when the page title shows that Twitch did not follow.
     const ROUTE_FOLLOW_MS = 8000, REVEAL_AFTER_MS = 3000, REVEAL_FOR_MS = 30000, REVEAL_WINDOW_MS = 120000;
     // A page loaded while hidden (a reload, or Twitch not following an in-page move) needs the same start help.
@@ -10185,6 +10186,45 @@ const ExtraPotionsCore = (() => {
     // The browser's own reading, whatever the page has been told.
     function trulyHidden() {
       try { return Boolean(Object.getOwnPropertyDescriptor(window.Document.prototype, 'hidden').get.call(document)); } catch (_) { return Boolean(document.hidden); }
+    }
+    // Why a document that was never shown starts nothing: the browser holds every media load back until the page is
+    // shown, unless media has already played in that page (Desktop Vivaldi, Chrome 156, 2026-12-23, in tabs opened
+    // in the background: a load sat at readyState 0 for 20 seconds; once a silent live track had played in a muted
+    // video the next load went through, still hidden. A load already held stays held). So for a stream of its own
+    // Dropper plays that track first, in a video kept out of the document: when a hidden page starts on such a
+    // stream, before it moves to one inside a hidden page, and on a heartbeat while one has not loaded. Live, same
+    // day: without the track a tab opened in the background never started a stream; with it the first one played
+    // four seconds after the start help. A stream the viewer opened is left to the browser and Twitch.
+    // One try at a time (the start help's own visibility event runs a heartbeat inside the heartbeat that asked).
+    let hiddenMedia = { ready: false, tries: 0, pending: false };
+    // A play the browser never answers (a held load's play stays pending) would leave no log line, and its video and
+    // audio context open: after this long it counts as a try that failed.
+    const HIDDEN_MEDIA_ANSWER_MS = 10000;
+    const ownStreamNotLoaded = () => Boolean(watchingLogin() && !streamLoaded() && !viewingIntent.snapshot().manualStream);
+    function readyHiddenMedia() {
+      if (hiddenMedia.ready || hiddenMedia.pending || hiddenMedia.tries >= 3 || !trulyHidden()) return;
+      hiddenMedia = { ...hiddenMedia, tries: hiddenMedia.tries + 1, pending: true };
+      let context = null, video = null, limit = 0, settled = false;
+      const settle = error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(limit);
+        try { video.pause(); video.srcObject = null; } catch (_) {}
+        try { Promise.resolve(context.close()).catch(() => {}); } catch (_) {}
+        hiddenMedia = { ...hiddenMedia, pending: false, ready: !error };
+        try {
+          if (error) logActivity('playback', 'Hidden page could not be readied', { why: String(error.name || error).slice(0, 60) });
+          else logActivity('playback', 'Hidden page readied so the stream can load');
+        } catch (_) {}
+      };
+      try {
+        context = new (window.AudioContext || window.webkitAudioContext)();
+        video = document.createElement('video');
+        video.muted = true;
+        video.srcObject = context.createMediaStreamDestination().stream;
+        limit = setTimeout(() => settle('no-answer'), HIDDEN_MEDIA_ANSWER_MS);
+        video.play().then(() => settle(null), error => settle(error || 'refused'));
+      } catch (error) { settle(error || 'failed'); }
     }
     function runInPage(code) {
       try {
@@ -10203,7 +10243,9 @@ const ExtraPotionsCore = (() => {
       reveal = { ...reveal, on, since: on ? Date.now() : 0, tries: reveal.tries + (on ? 1 : 0), unstarted: on || reveal.unstarted, login: on ? watchingLogin() : reveal.login };
       runInPage(code);
       try { if (pageWindow.__tdhReveal !== mark && typeof pageWindow.eval === 'function') pageWindow.eval(code); } catch (_) {}
-      logActivity('playback', on ? 'Page reads visible so the stream can start' : 'Page reading given back', { why });
+      // With the stream video as it stands: whether Twitch has asked for the stream, and how far it has come.
+      const video = streamVideoElement();
+      logActivity('playback', on ? 'Page reads visible so the stream can start' : 'Page reading given back', { why, readyState: video ? video.readyState : null, networkState: video ? video.networkState : null, source: Boolean(video && (video.currentSrc || video.srcObject)) });
     }
     function streamLoaded() {
       const video = streamVideoElement();
@@ -10219,6 +10261,7 @@ const ExtraPotionsCore = (() => {
       unstartedShown = { since: 0, ms: 0 };
     }
     function helpHiddenStreamStart(now) {
+      if (ownStreamNotLoaded()) readyHiddenMedia();
       // The try belongs to the channel it was made for: another channel in the same page starts from nothing.
       if (reveal.unstarted && (streamStarted() || reveal.login !== watchingLogin())) endStartTry();
       const since = reveal.unstarted && !trulyHidden() ? unstartedShown.since || now : 0;
@@ -10236,6 +10279,7 @@ const ExtraPotionsCore = (() => {
       try { target = new URL(url, location.href); } catch (_) {}
       if (!trulyHidden() || !target || target.origin !== location.origin) { assign(url); return false; }
       const title = document.title;
+      readyHiddenMedia();
       try {
         history.pushState({}, '', target.href);
         window.dispatchEvent(new window.PopStateEvent('popstate', { state: history.state }));
@@ -10251,10 +10295,12 @@ const ExtraPotionsCore = (() => {
       }, ROUTE_FOLLOW_MS);
       return true;
     }
-    // At document start: listeners only.
+    // At document start: listeners, and for a hidden page that starts on one of Dropper's streams the play that
+    // lets it load, ahead of Twitch's player.
     function install() {
       installViewingIntent();
       contentWarningMemory.install();
+      try { if (ownStreamNotLoaded()) readyHiddenMedia(); } catch (_) {}
     }
     // Once the document has loaded.
     function boot() {
@@ -12515,7 +12561,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.7': ["A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.","After a failed start attempt, bringing the tab into view begins those rechecks sooner if the player still has not loaded and no progress was credited recently.","The status shows when a stream has not started in a hidden window instead of showing it as earning.","Built on Core 3.19.2."],
+    '4.3.8': ["A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.","A stream you open yourself in a background tab is unchanged: it starts when you bring the tab into view.","Diagnostics record how far the player had loaded at each start attempt in a hidden tab.","Built on Core 3.19.2."],
+    '4.3.7': [],
     '4.3.6': [],
     '4.3.5': [],
     '4.3.4': [],
@@ -15263,7 +15310,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.7';
+  const APP_VERSION = '4.3.8';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;

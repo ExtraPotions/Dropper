@@ -1,3 +1,10 @@
+## 4.3.8 — 2026-12-23
+
+- A stream in a tab that was opened in the background and never brought into view can now start. Before, the browser held all video back in such a tab until it was shown, so nothing was earned there.
+- A stream you open yourself in a background tab is unchanged: it starts when you bring the tab into view.
+- Diagnostics record how far the player had loaded at each start attempt in a hidden tab.
+- Built on Core 3.19.2.
+
 ## 4.3.7 — 2026-12-22
 
 - A stream whose player never loads in a hidden or background tab is no longer kept for as long as the tab stays hidden; it is left once Twitch has answered two progress rechecks.
