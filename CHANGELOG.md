@@ -1,3 +1,8 @@
+## 4.3.10 — 2026-12-24
+
+- A campaign whose listed streams all turn out unusable, for example because they moved to another game, now gives way to another open campaign after two minutes. Before, the same streams were opened again and again.
+- Built on Core 3.19.2.
+
 ## 4.3.9 — 2026-12-24
 
 - A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.9
+// @version      4.3.10
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.","On Kick, coming back to the tab checks the stream again even when an earlier check is still waiting for its answer.","Built on Core 3.19.2."]
+// Dropper notes: ["A campaign whose listed streams all turn out unusable, for example because they moved to another game, now gives way to another open campaign after two minutes. Before, the same streams were opened again and again.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -7957,6 +7957,8 @@ const ExtraPotionsCore = (() => {
         ...previous, ...patch, state,
         enteredAt: changed ? at : previous.enteredAt || at,
         deadlineAt: 'deadlineAt' in patch ? Number(patch.deadlineAt || 0) : changed ? 0 : previous.deadlineAt,
+        // The search for another stream starts when the one being earned on is left, not when the campaign was chosen.
+        discoveryStartedAt: 'discoveryStartedAt' in patch ? patch.discoveryStartedAt : changed && previous.state === CONTROLLER_STATES.EARNING ? 0 : previous.discoveryStartedAt,
         // The first-credit extension belongs to one verification of one stream.
         firstCreditWindow: 'firstCreditWindow' in patch ? Boolean(patch.firstCreditWindow) : Boolean(!changed && previous.firstCreditWindow && lower(previous.stream) === lower(patch.stream ?? previous.stream)),
         waitReason: 'waitReason' in patch ? cleanText(patch.waitReason) : holdsWait ? previous.waitReason : '',
@@ -8547,9 +8549,10 @@ const ExtraPotionsCore = (() => {
       return false;
     }
 
-    // A campaign whose streams stayed unavailable for two minutes of discovery yields for five, when another exists.
+    // A campaign that finds no usable stream in two minutes of discovery (none listed, or all tried and refused) yields
+    // for five, when another exists.
     function deferUnavailable(session, at) {
-      if (!['no-category-stream', 'no-live-allowed-channel'].includes(session.waitReason)) return false;
+      if (!['no-category-stream', 'no-live-allowed-channel', 'stream-cycle-reset'].includes(session.waitReason)) return false;
       const key = keyOf(session.target), startedAt = Number(session.discoveryStartedAt || 0);
       if (!key || !startedAt || at - startedAt < CONTROLLER_TIMING.discoveryLimit) return false;
       const deferred = { ...active(session.deferred, at), [key]: at + CONTROLLER_TIMING.discoveryDefer };
@@ -12564,7 +12567,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.9': ["A finished reward is no longer reported as claimed when Twitch keeps it because the game account is not connected. Before, it read as claimed and that was taken back ten minutes later.","On Kick, coming back to the tab checks the stream again even when an earlier check is still waiting for its answer.","Built on Core 3.19.2."],
+    '4.3.10': ["A campaign whose listed streams all turn out unusable, for example because they moved to another game, now gives way to another open campaign after two minutes. Before, the same streams were opened again and again.","Built on Core 3.19.2."],
+    '4.3.9': [],
     '4.3.8': [],
     '4.3.7': [],
     '4.3.6': [],
@@ -15314,7 +15318,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.9';
+  const APP_VERSION = '4.3.10';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
