@@ -1,3 +1,10 @@
+## 4.3.13 — 2026-12-25
+
+- When the first campaigns in line have no live stream, or only streams without Drops, the others get their turn. Before, the search could go in circles for hours, or stop for five minutes after two failed streams.
+- A reward in progress is kept while it can still finish. If it cannot, a shorter reward of the same campaign is earned instead of giving up the whole campaign.
+- A Twitch page that stays gray is loaded again, finished rewards are claimed even when Twitch or Kick does not answer at first, and games such as Blue Protocol: Star Resonance are found again.
+- Built on Core 3.19.2.
+
 ## 4.3.12 — 2026-12-25
 
 - The campaign list keeps updating while you stay on one stream. Before, it could stop after ten quiet minutes or a network timeout until the page was loaded again.
