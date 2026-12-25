@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.11
+// @version      4.3.12
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["When the computer's clock is set back, for example because it was wrong when the PC started, the page loads again once and progress continues. Before, Dropper could stand still for hours until the clock caught up.","A campaign that counted as finished only because the clock was ahead is open again.","Built on Core 3.19.2."]
+// Dropper notes: ["The campaign list keeps updating while you stay on one stream. Before, it could stop after ten quiet minutes or a network timeout until the page was loaded again.","A finished reward no longer waits for new activity on Twitch's page before it is claimed.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -6060,7 +6060,7 @@ const ExtraPotionsCore = (() => {
     dropCampaignDetails: { name: 'DropCampaignDetails', hash: '041f7b93bde5aae60af885c5e0e0c42943736758c2a4e0076c07ed1148df7068', variables: { channelLogin: '', dropID: '' } },
   });
   const READ_ONLY_OPS = new Set(['inventory', 'viewerDropsDashboard', 'streamInfo', 'currentDrop', 'availableDrops', 'dropCampaignDetails', 'rewardInventory', 'searchGames']);
-  const NETWORK = Object.freeze({ windowMs: 60 * 60 * 1000, softBudget: 180, failureThreshold: 3, errorCooldownMs: 5 * 60 * 1000, rateCooldownMs: 15 * 60 * 1000, authCooldownMs: 10 * 60 * 1000 });
+  const NETWORK = Object.freeze({ windowMs: 60 * 60 * 1000, softBudget: 180, failureThreshold: 3, errorCooldownMs: 5 * 60 * 1000, rateCooldownMs: 15 * 60 * 1000, authCooldownMs: 10 * 60 * 1000, pageRetryMs: 5 * 60 * 1000 });
   const INTEGRITY_MARGIN_MS = 60 * 1000;
 
   const valueType = value => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
@@ -6169,7 +6169,7 @@ const ExtraPotionsCore = (() => {
     // Headers Twitch's own page sends, seen by the page network hook.
     let capture = { integrity: '', integrityExpiresAt: 0, clientId: '', deviceId: '', sessionId: '', clientVersion: '' };
     let integrity = { token: '', clientId: '', expiresAt: 0, transport: '', deviceId: '' };
-    let integrityRequest = null, lastTransport = '';
+    let integrityRequest = null, lastTransport = '', pageFailedAt = 0;
     // The last page token Twitch refused: the page may keep sending it, and it is never adopted again.
     let rejectedPageToken = '';
     const health = {};
@@ -6184,10 +6184,13 @@ const ExtraPotionsCore = (() => {
       else if (Array.isArray(headers)) for (const [key, value] of headers) map[String(key).toLowerCase()] = String(value);
       else if (headers && typeof headers === 'object') for (const [key, value] of Object.entries(headers)) map[key.toLowerCase()] = String(value);
       if (map['client-integrity'] && map['client-integrity'] !== rejectedPageToken) {
+        const known = map['client-integrity'] === capture.integrity;
         // A new page token puts the page first again after a GM fallback.
-        if (map['client-integrity'] !== capture.integrity && lastTransport === 'gm') lastTransport = '';
+        if (!known && lastTransport === 'gm') lastTransport = '';
         capture.integrity = map['client-integrity'];
-        capture.integrityExpiresAt = Math.max(Number(capture.integrityExpiresAt || 0), now() + 10 * 60 * 1000);
+        // Seen here a token does not say how long it lasts (16 hours in practice), and the page can be quiet for long: it is
+        // used until Twitch refuses it or the page has a new one.
+        if (!known || Number(capture.integrityExpiresAt) <= now()) capture.integrityExpiresAt = 0;
       }
       if (map['client-id']) capture.clientId = map['client-id'];
       if (map['x-device-id'] || map['device-id']) capture.deviceId = map['x-device-id'] || map['device-id'];
@@ -6411,8 +6414,10 @@ const ExtraPotionsCore = (() => {
       const list = [];
       if (typeof gmRequest === 'function') list.push('gm');
       if (typeof pageFetch === 'function') list.push('page');
-      // The page goes first with its own token, unless it just failed (GM then leads until the page hands over a new token).
-      const first = capturedIntegrity() && list.includes('page') && lastTransport !== 'gm' ? 'page' : list.includes(lastTransport) ? lastTransport : '';
+      // The page goes first with its own token, unless it just failed. GM then leads until the page hands over a new token,
+      // for five minutes at most: Twitch refuses the campaign list to Dropper's own token.
+      const pageLeads = capturedIntegrity() && list.includes('page') && (lastTransport !== 'gm' || Math.abs(now() - pageFailedAt) >= NETWORK.pageRetryMs);
+      const first = pageLeads ? 'page' : list.includes(lastTransport) ? lastTransport : '';
       return first ? [first, ...list.filter(item => item !== first)] : list;
     }
 
@@ -6445,6 +6450,7 @@ const ExtraPotionsCore = (() => {
             lastTransport = transport;
             return rows;
           } catch (error) {
+            if (transport === 'page' && !pageDeadEnd(error)) pageFailedAt = now();
             // The first actionable failure wins over the page dead end.
             if (!lastError || pageDeadEnd(lastError) || !pageDeadEnd(error)) lastError = error;
             // Only a refused page token drops the page's token; a refused GM token leaves it for the next request.
@@ -12604,7 +12610,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.11': ["When the computer's clock is set back, for example because it was wrong when the PC started, the page loads again once and progress continues. Before, Dropper could stand still for hours until the clock caught up.","A campaign that counted as finished only because the clock was ahead is open again.","Built on Core 3.19.2."],
+    '4.3.12': ["The campaign list keeps updating while you stay on one stream. Before, it could stop after ten quiet minutes or a network timeout until the page was loaded again.","A finished reward no longer waits for new activity on Twitch's page before it is claimed.","Built on Core 3.19.2."],
+    '4.3.11': [],
     '4.3.10': [],
     '4.3.9': [],
     '4.3.8': [],
@@ -15356,7 +15363,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.11';
+  const APP_VERSION = '4.3.12';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
