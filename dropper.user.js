@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.10
+// @version      4.3.11
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["A campaign whose listed streams all turn out unusable, for example because they moved to another game, now gives way to another open campaign after two minutes. Before, the same streams were opened again and again.","Built on Core 3.19.2."]
+// Dropper notes: ["When the computer's clock is set back, for example because it was wrong when the PC started, the page loads again once and progress continues. Before, Dropper could stand still for hours until the clock caught up.","A campaign that counted as finished only because the clock was ahead is open again.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -5616,11 +5616,40 @@ const ExtraPotionsCore = (() => {
 })();
   // END EXP CORE
 
-  // Small text helpers shared by every module. normalizeGameName is also the storage key for a game's priority,
+  // Small helpers shared by every module. normalizeGameName is also the storage key for a game's priority,
   // its place in the order and its ignored record, so it must stay character for character as in 3.x.
   const cleanText = value => String(value || '').replace(/\s+/g, ' ').trim();
   const normalizeGameName = value => cleanText(value).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
   const parseTime = value => { const ms = value ? Date.parse(value) : 0; return Number.isFinite(ms) ? ms : 0; };
+  // The computer's clock can be set back while Dropper runs: wrong when the PC starts, corrected minutes later (Desktop,
+  // 2026-12-25: 16 hours ahead). A time kept until then lies ahead of the clock, and a wait counted from it would last as
+  // long as the step, so a saved time more than a minute ahead does not count.
+  const CLOCK_STEP_MS = 60 * 1000;
+  const isAhead = (time, at) => Number(time) - at > CLOCK_STEP_MS;
+  // An open page keeps dozens of such times, and the tab saves its routing with more. So when the latest time the page has
+  // seen, or its saved routing, lies ahead of the clock, the tab starts over: the routing is dropped (its campaign was
+  // picked by the wrong time) and the page loaded again. At most once in ten minutes, and not within half a minute of the
+  // viewer's last key, which would lose a chat message. Asked on every heartbeat; true when the page is on its way out.
+  // While Dropper is off (`paused`) the page is left alone, and the step counts once it is on again.
+  const CLOCK_RESTART_EVERY_MS = 10 * 60 * 1000, CLOCK_TYPING_MS = 30 * 1000;
+  function createClockWatch({ store, log, now = Date.now, page = window }) {
+    let latest = Math.max(now(), Number(store.session.get('controller', null)?.updatedAt) || 0), typedAt = -Infinity;
+    page.addEventListener('keydown', event => { if (event.isTrusted) typedAt = page.performance.now(); }, { capture: true, passive: true });
+    const sinceRestart = at => Math.abs(at - Number(store.session.get('clockRestartAt', 0)));
+    function setBack(paused = false) {
+      const at = now();
+      latest = Math.max(latest, at);
+      if (paused || !isAhead(latest, at) || page.performance.now() - typedAt < CLOCK_TYPING_MS) return false;
+      if (sinceRestart(at) < CLOCK_RESTART_EVERY_MS) return false;
+      store.session.set('clockRestartAt', at);
+      store.session.remove('controller');
+      log('lifecycle', "The computer's clock was set back · Loading the page again");
+      page.location.reload();
+      return true;
+    }
+    // The load that follows is Dropper's own, not the viewer opening the page.
+    return { setBack, restarted: () => sinceRestart(now()) < 20 * 1000 };
+  }
 
   // Saved data. 4.0 reads and writes the keys 3.8.x wrote, in the same places and formats, so an upgrade keeps
   // everything and a rollback to 3.8.x loses nothing. 4.0.0 never deletes a key or a saved setting it no longer
@@ -5734,6 +5763,7 @@ const ExtraPotionsCore = (() => {
     ['switchingTab', 'dropper-switching-tab-v1', 'session', 'account', 'new'],
     ['claimDetour', 'dropper-claim-detour-v1', 'session', 'account', 'new'],
     ['claimVisits', 'dropper-claim-visits-v1', 'local', 'account', 'new'],
+    ['clockRestartAt', 'dropper-clock-restart-v1', 'session', 'account', 'new'],
   ].map(([name, key, area, scope, use]) => Object.freeze({ name, key, area, scope, use })));
   const KEY = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.key])));
   const KEY_SCOPE = Object.freeze(Object.fromEntries(KEYS.map(entry => [entry.name, entry.scope])));
@@ -6233,8 +6263,8 @@ const ExtraPotionsCore = (() => {
     const saveNetwork = () => store.session.set('networkState', network);
     function circuit() {
       const at = now();
-      network.requestTimes = (network.requestTimes || []).filter(time => at - time < NETWORK.windowMs);
-      if (Number(network.openUntil || 0) && at >= Number(network.openUntil)) {
+      network.requestTimes = (network.requestTimes || []).filter(time => at - time < NETWORK.windowMs && !isAhead(time, at));
+      if (Number(network.openUntil || 0) && (at >= Number(network.openUntil) || isAhead(network.lastOpenedAt, at))) {
         log('network', 'Circuit breaker closed', { previousReason: network.reason });
         Object.assign(network, { openUntil: 0, reason: '', consecutiveFailures: 0 });
         saveNetwork();
@@ -6574,7 +6604,8 @@ const ExtraPotionsCore = (() => {
               attemptId: text(raw.attemptId).slice(0, 100), at: Number(raw.at) || 0,
               updatedAt: Number(raw.updatedAt) || 0, attempts: Math.max(1, Math.min(3, Number(raw.attempts) || 1)),
               outcome: raw.outcome, evidence: evidenceKinds.has(raw.evidence) ? raw.evidence : 'unknown',
-              nextAttemptAt: Math.max(0, Number(raw.nextAttemptAt) || 0),
+              // A retry waits a minute at most: one further ahead was set before the computer's clock was set back.
+              nextAttemptAt: Number(raw.nextAttemptAt) - now() > 120000 ? 0 : Math.max(0, Number(raw.nextAttemptAt) || 0),
             };
             const existing = records.get(record.key);
             if (!existing || Number(record.updatedAt || 0) >= Number(existing.updatedAt || 0)) records.set(record.key, record);
@@ -6592,7 +6623,7 @@ const ExtraPotionsCore = (() => {
       function expire() {
         refresh();
         for (const record of records.values()) {
-          if (record.outcome === 'pending' && now() - record.at >= 45000) {
+          if (record.outcome === 'pending' && Math.abs(now() - record.at) >= 45000) {
             persist({ ...record, outcome: 'unconfirmed', evidence: 'timeout' });
           }
         }
@@ -7137,13 +7168,16 @@ const ExtraPotionsCore = (() => {
     }
 
     // Memory: which campaigns were seen and completed, kept for 90 days after they end.
+    // By a clock that is ahead a campaign under way looks over and is marked so. Such a mark lies ahead of the right
+    // clock for as long as the campaign runs, and does not count; what is really done is marked again.
+    const doneAt = (record, at = now()) => (isAhead(record?.completedAt, at) ? 0 : record?.completedAt || 0);
     function isCompleted(campaignOrKey, memory = store.campaignMemory()) {
       const key = typeof campaignOrKey === 'string' ? campaignOrKey : campaignKey(campaignOrKey);
       if (!key) return false;
-      if (!isPageCampaignKey(key)) return Boolean(memory.campaigns?.[key]?.completedAt);
+      if (!isPageCampaignKey(key)) return Boolean(doneAt(memory.campaigns?.[key]));
       // A page row has no stable ID; a completed campaign for its game counts.
       const game = cleanText(typeof campaignOrKey === 'object' ? campaignGame(campaignOrKey) : '').toLowerCase();
-      return Boolean(game && Object.values(memory.campaigns || {}).some(record => record?.completedAt && cleanText(record.game).toLowerCase() === game));
+      return Boolean(game && Object.values(memory.campaigns || {}).some(record => doneAt(record) && cleanText(record.game).toLowerCase() === game));
     }
     function remember(campaigns, source = 'unknown') {
       const at = now();
@@ -7159,7 +7193,7 @@ const ExtraPotionsCore = (() => {
         if (!key) continue;
         const prior = records[key] || {}, page = isPageCampaignKey(key), drops = watchDrops(campaign);
         const completeNow = !page && watchDropsComplete(campaign);
-        const completedAt = page ? 0 : (prior.completedAt || (completeNow ? at : 0));
+        const completedAt = page ? 0 : (doneAt(prior, at) || (completeNow ? at : 0));
         const next = {
           id: campaign?.id || prior.id || '', name: campaign?.name || prior.name || '', game: campaignGame(campaign) || prior.game || '',
           startAt: campaign?.startAt || prior.startAt || '', endAt: campaign?.endAt || prior.endAt || '',
@@ -7167,7 +7201,7 @@ const ExtraPotionsCore = (() => {
           completedAt, seenAt: at, rewards: Math.max(campaignDrops(campaign).length, Number(prior.rewards) || 0), watchDrops: drops.length, completedWatchDrops: drops.filter(dropDone).length, source,
         };
         if (JSON.stringify(prior) !== JSON.stringify(next)) { records[key] = next; changed = true; }
-        if (completeNow && !prior.completedAt) log('campaign-complete', `Remembered completed campaign ${next.name || next.game}`, { campaignKey: key });
+        if (completeNow && !doneAt(prior, at)) log('campaign-complete', `Remembered completed campaign ${next.name || next.game}`, { campaignKey: key });
       }
       if (changed) store.setCampaignMemory({ updatedAt: at, campaigns: records });
       return records;
@@ -7195,8 +7229,8 @@ const ExtraPotionsCore = (() => {
       if (!id || (isPageCampaignKey(id) && cleanText(details.source).toLowerCase() !== 'campaign-ended')) return false;
       const memory = store.campaignMemory();
       const prior = memory.campaigns?.[id] || {};
-      if (prior.completedAt) return true;
       const at = now();
+      if (doneAt(prior, at)) return true;
       store.setCampaignMemory({ updatedAt: at, campaigns: { ...memory.campaigns, [id]: {
         ...prior, id: details.id || prior.id || '', name: details.name || prior.name || '', game: details.game || prior.game || '',
         startAt: details.startAt || prior.startAt || '', endAt: details.endAt || prior.endAt || '',
@@ -8049,8 +8083,9 @@ const ExtraPotionsCore = (() => {
       // The stop is a five-minute wait, not a dead end: it lifts by itself. A record from before 4.1.14 has no stop
       // time, so its last move stands in.
       const stopped = Boolean(value?.suspended), stoppedAt = Number(value?.suspendedAt) || Math.max(0, ...all);
-      const suspended = stopped && at - stoppedAt < CONTROLLER_TIMING.recoveryWindow;
-      return { events: all.filter(time => time > at - CONTROLLER_TIMING.recoveryWindow).slice(-3), suspended, lifted: stopped && !suspended };
+      const recent = time => time > at - CONTROLLER_TIMING.recoveryWindow && !isAhead(time, at);
+      const suspended = stopped && recent(stoppedAt);
+      return { events: all.filter(recent).slice(-3), suspended, lifted: stopped && !suspended };
     }
     function recoveryAllows(reason, session, at) {
       if (/manual|update-install|claim-detour/i.test(reason)) return true;
@@ -9404,7 +9439,7 @@ const ExtraPotionsCore = (() => {
     function mutePendingSnapshot(now = Date.now()) {
       const pending = readSession(MUTE_PENDING_KEY, null);
       if (!pending) return null;
-      if (Number(pending.expiresAt || 0) <= now) {
+      if (Number(pending.expiresAt || 0) <= now || isAhead(pending.at, now)) {
         writeSession(MUTE_PENDING_KEY, null);
         return null;
       }
@@ -10392,7 +10427,7 @@ const ExtraPotionsCore = (() => {
       return map;
     }
     const staleMs = entry => (entry?.hidden ? TAB_HIDDEN_STALE_MS : TAB_STALE_MS);
-    const live = (map, at) => Object.fromEntries(Object.entries(map).filter(([, entry]) => entry && at - Number(entry.at || 0) <= staleMs(entry)));
+    const live = (map, at) => Object.fromEntries(Object.entries(map).filter(([, entry]) => entry && at - Number(entry.at || 0) <= staleMs(entry) && !isAhead(entry.at, at)));
     function peers(at = now()) {
       return Object.entries(live(entries(), at)).filter(([key]) => key !== tabId).map(([key, entry]) => ({ id: key, ...entry }))
         .sort((a, b) => Number(a.startedAt || 0) - Number(b.startedAt || 0));
@@ -10681,7 +10716,7 @@ const ExtraPotionsCore = (() => {
         }
         // A claim Twitch answered with success, while its inventory still lists the earned reward as not claimed.
         const earned = drop?.self?.isClaimed === false && Number(drop?.requiredMinutesWatched) > 0 && Number(drop?.self?.currentMinutesWatched) >= Number(drop.requiredMinutesWatched);
-        if (earned && Date.now() - Number(record.updatedAt || 0) >= CLAIM_REOPEN_AFTER_MS && ledger.reopen(record.key)) {
+        if (earned && Math.abs(Date.now() - Number(record.updatedAt || 0)) >= CLAIM_REOPEN_AFTER_MS && ledger.reopen(record.key)) {
           logActivity('claim-reopened', `Twitch still lists ${record.rewardName || 'a claimed reward'} as not claimed`, { rewardId: record.rewardId, game: record.game || null });
           renderClaimHistory();
         }
@@ -11234,12 +11269,13 @@ const ExtraPotionsCore = (() => {
     const DETOUR_VISITS_PER_REWARD = 3;
     // When the next visit may start and how often each reward had one: the account's, so a new tab does not start
     // over. The tab keeps a copy in case the browser refuses the shared one.
-    function visitMemory() {
+    function visitMemory(now = Date.now()) {
       const [shared, own] = [store.local.get('claimVisits', null), store.session.get('claimVisits', null)].map(saved => {
         const value = saved && typeof saved === 'object' ? saved : {};
         return { lastAt: Number(value.lastAt) || 0, nextAt: Number(value.nextAt) || 0, offset: Number(value.offset) || 0, visits: value.visits && typeof value.visits === 'object' ? value.visits : {} };
       });
-      return own.lastAt > shared.lastAt ? own : shared;
+      const last = own.lastAt > shared.lastAt ? own : shared;
+      return isAhead(last.lastAt, now) ? { ...last, lastAt: 0, nextAt: 0 } : last;
     }
     function saveVisitMemory(value) { store.local.set('claimVisits', value); store.session.set('claimVisits', value); }
     // The sweep's waiting rewards, less those another tab's visits used up since.
@@ -11363,10 +11399,10 @@ const ExtraPotionsCore = (() => {
       return false;
     }
     function endDetour(saved, now, why, extra = {}) {
-      const memory = visitMemory(), startedAt = Number(saved.startedAt) || 0;
+      const memory = visitMemory(now), startedAt = Number(saved.startedAt) || 0;
       const pressed = claimLedger().snapshot().some(record => String(record.key).endsWith(':page') && Number(record.at) >= startedAt);
       if (pressed && memory.lastAt === startedAt) saveVisitMemory({ ...memory, nextAt: startedAt + DETOUR_EVERY_MS });
-      store.session.set(DETOUR_KEY, { lastAt: Number(saved.lastAt) || now, endedAt: now, ...extra });
+      store.session.set(DETOUR_KEY, { lastAt: Math.min(Number(saved.lastAt) || now, now), endedAt: now, ...extra });
       logActivity('claim-detour', why === 'back' ? 'Back on the stream after Twitch\'s inventory' : 'Inventory visit ended', { why, stayedMs: saved.arrivedAt ? now - saved.arrivedAt : 0 });
     }
     // What the visit asks of the caller now: 'go' (the controller moves there; detourBegin once it did), 'hold',
@@ -11375,7 +11411,8 @@ const ExtraPotionsCore = (() => {
       const saved = detourState();
       if (saved.active) {
         const channel = cleanText(saved.channel).toLowerCase();
-        if (!CHANNEL.test(channel)) { endDetour(saved, now, 'bad-record'); return { action: '' }; }
+        // Begun before the clock was set back: its waits would hold the tab here for as long as the step.
+        if (!CHANNEL.test(channel) || isAhead(saved.startedAt, now)) { endDetour(saved, now, 'bad-record'); return { action: '' }; }
         if (saved.phase === 'return') {
           if (watchingLogin() === channel) { endDetour(saved, now, 'back', { returnedAt: now }); return { action: 'arrived' }; }
           if (now - Number(saved.returnAt || 0) > DETOUR_ARRIVE_MS) { endDetour(saved, now, 'not-back'); return { action: '' }; }
@@ -11403,7 +11440,7 @@ const ExtraPotionsCore = (() => {
       }
       const channel = cleanText(stream).toLowerCase();
       if (!settings.claimDrops || sitePaused() || !isAutoRoutingController() || state !== 'earning' || !CHANNEL.test(channel) || watchingLogin() !== channel) return { action: '' };
-      if (!waitingForVisit().length || now < visitMemory().nextAt || now - Number(saved.lastAt || 0) < DETOUR_EVERY_MS) return { action: '' };
+      if (!waitingForVisit().length || now < visitMemory(now).nextAt || (now - Number(saved.lastAt || 0) < DETOUR_EVERY_MS && !isAhead(saved.lastAt, now))) return { action: '' };
       return { action: 'go', url: INVENTORY_URL, channel };
     }
     function detourBegin(channel, now = Date.now()) {
@@ -11415,7 +11452,7 @@ const ExtraPotionsCore = (() => {
         const key = (item.id || item.name).toLowerCase();
         if (key && !seen.has(key)) { seen.add(key); all.push(item); }
       }
-      const memory = visitMemory(), offset = all.length > INVENTORY_VISIT_CAMPAIGNS ? memory.offset % all.length : 0;
+      const memory = visitMemory(now), offset = all.length > INVENTORY_VISIT_CAMPAIGNS ? memory.offset % all.length : 0;
       const campaigns = [...all.slice(offset), ...all.slice(0, offset)].slice(0, INVENTORY_VISIT_CAMPAIGNS);
       // Each reward of the campaigns this visit looks for counts one visit.
       const visits = { ...memory.visits }, looked = new Set(campaigns.map(item => (item.id || item.name).toLowerCase()));
@@ -11437,7 +11474,7 @@ const ExtraPotionsCore = (() => {
     }
     const detourHolding = () => Boolean(detourState().active);
     // A visit, or the first moments back on the stream: page loads Dropper S must not take as the viewer opening Twitch.
-    const detourVisiting = (now = Date.now()) => { const saved = detourState(); return Boolean(saved.active) || now - Math.max(Number(saved.returnedAt) || 0, Number(saved.endedAt) || 0) < 20 * 1000; };
+    const detourVisiting = (now = Date.now()) => { const saved = detourState(); const over = Math.max(Number(saved.returnedAt) || 0, Number(saved.endedAt) || 0); return Boolean(saved.active) || (now - over < 20 * 1000 && !isAhead(over, now)); };
     // The controller refused the way back (switching turned off, the viewer's hold, another device's turn): stay here.
     function detourCancel(why = 'return-held', now = Date.now()) { const saved = detourState(); if (saved.active) endDetour(saved, now, why); }
 
@@ -12567,7 +12604,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.10': ["A campaign whose listed streams all turn out unusable, for example because they moved to another game, now gives way to another open campaign after two minutes. Before, the same streams were opened again and again.","Built on Core 3.19.2."],
+    '4.3.11': ["When the computer's clock is set back, for example because it was wrong when the PC started, the page loads again once and progress continues. Before, Dropper could stand still for hours until the clock caught up.","A campaign that counted as finished only because the clock was ahead is open again.","Built on Core 3.19.2."],
+    '4.3.10': [],
     '4.3.9': [],
     '4.3.8': [],
     '4.3.7': [],
@@ -15311,14 +15349,14 @@ const ExtraPotionsCore = (() => {
 
     return Object.freeze({
       mount, render, heartbeat, toast: text => notifyUser(text), siteControl: () => { applySiteColors(); render(); }, open: () => { mount(); setRailOpen(true, true); },
-      isOpen: () => railOpen, diagnostics: diagnosticsReport, shadow: () => ui?.shadow || null, resetting: () => productResetting,
+      isOpen: () => railOpen, paused: dropperPaused, diagnostics: diagnosticsReport, shadow: () => ui?.shadow || null, resetting: () => productResetting,
     });
   }
 
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.10';
+  const APP_VERSION = '4.3.11';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -15358,6 +15396,7 @@ const ExtraPotionsCore = (() => {
       store.session.set('activityLog', [...(Array.isArray(list) ? list : []), entry].slice(-ACTIVITY_LOG_LIMIT));
       return entry;
     }
+    const clock = createClockWatch({ store, log });
     const statusOwner = createStatusOwner();
     let ui = null;
     // Menu sections and reset keys an extension (Dropper S) adds before the menu is built.
@@ -15524,6 +15563,7 @@ const ExtraPotionsCore = (() => {
       ui?.siteControl();
     }
     async function heartbeat() {
+      if (clock.setBack(sitePaused())) return;
       if (lastPaused !== null && lastPaused !== sitePaused()) followPause();
       page.heartbeat();
       await drops.heartbeat();
@@ -15583,8 +15623,8 @@ const ExtraPotionsCore = (() => {
       channels: { read: () => { const current = store.settings(); return { protected: [...current.protectedChannels], excluded: [...current.excludedChannels] }; }, write: lists => saveSettings({ protectedChannels: lists.protected, excludedChannels: lists.excluded }) },
       changed: reason => { ui?.render(); controller.tick(reason || 'sync'); },
       paused: () => Boolean(intent.snapshot().paused),
-      // Page loads of an inventory visit for Twitch's Claim button: not the viewer opening Twitch.
-      visiting: () => claims.detourVisiting(),
+      // Page loads of an inventory visit for Twitch's Claim button, or after the clock was set back: not the viewer opening Twitch.
+      visiting: () => claims.detourVisiting() || clock.restarted(),
       inCharge: () => tabs.inCharge(),
       pause: () => { page.sync(); intent.pause(true); const video = document.querySelector('video'); if (video && !video.paused) { try { video.pause(); } catch (_) { /* the player refused */ } } ui?.render(); },
       resume: () => { if (!page.resume(true)) intent.resume({ explicit: true }); ui?.render(); },
@@ -15842,6 +15882,7 @@ const ExtraPotionsCore = (() => {
       store.session.set('activityLog', [...(Array.isArray(list) ? list : []), entry].slice(-ACTIVITY_LOG_LIMIT));
       return entry;
     }
+    const clock = createClockWatch({ store, log });
     const kick = createKickClient({ pageFetch: typeof pageWindow.fetch === 'function' ? pageWindow.fetch.bind(pageWindow) : null, cookie: readCookie, log });
     const state = {
       progress: [], challenges: [], campaigns: [], progressAt: 0, campaignsAt: 0, error: '', loginNeeded: false,
@@ -16005,6 +16046,7 @@ const ExtraPotionsCore = (() => {
     let signedIn = false, retrySearchAt = 0;
     const unavailable = new Map();
     async function heartbeat(force = false) {
+      if (clock.setBack(ui?.paused())) return;
       // A check asked for while another is out (coming back to the tab) is made on the next heartbeat.
       if (busy) { owed ||= force; return; }
       busy = true;
@@ -16286,6 +16328,7 @@ const ExtraPotionsCore = (() => {
       checkTurnWith: predicate => { turnReady = predicate; },
       changed: () => { retrySearchAt = 0; changed(); },
       paused: () => remoteHold,
+      visiting: () => clock.restarted(),
       pause: () => { remoteHold = true; document.addEventListener('play', pauseRemotePlayer, true); pauseRemotePlayer(); changed(); },
       resume: () => {
         remoteHold = false; document.removeEventListener('play', pauseRemotePlayer, true);
