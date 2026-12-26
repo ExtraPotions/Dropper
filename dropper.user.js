@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.13
+// @version      4.3.14
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["When the first campaigns in line have no live stream, or only streams without Drops, the others get their turn. Before, the search could go in circles for hours, or stop for five minutes after two failed streams.","A reward in progress is kept while it can still finish. If it cannot, a shorter reward of the same campaign is earned instead of giving up the whole campaign.","A Twitch page that stays gray is loaded again, finished rewards are claimed even when Twitch or Kick does not answer at first, and games such as Blue Protocol: Star Resonance are found again.","Built on Core 3.19.2."]
+// Dropper notes: ["Reward campaigns such as the Minecraft quests count in the game Twitch names for them. Before, the game was guessed from the quest's name, so Snowball Showdown was looked for in Snowballz.","A quest that counts on one channel only is listed while that channel streams the game. It goes ahead of a reward that still finishes afterwards, except in My Priority, where your order decides.","Rewards you have already earned are recognized again after a change at Twitch. Before, a finished campaign could be watched a second time.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -5621,6 +5621,12 @@ const ExtraPotionsCore = (() => {
   const cleanText = value => String(value || '').replace(/\s+/g, ' ').trim();
   const normalizeGameName = value => cleanText(value).toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
   const parseTime = value => { const ms = value ? Date.parse(value) : 0; return Number.isFinite(ms) ? ms : 0; };
+  // Twitch's own pages: an address with one of these names is no channel.
+  const RESERVED = new Set([
+    'activate', 'clips', 'creatorcamp', 'directory', 'downloads', 'drops', 'events', 'friends', 'inventory', 'jobs',
+    'login', 'messages', 'moderator', 'p', 'popout', 'prime', 'privacy', 'products', 'redeem', 'rewards', 'search',
+    'settings', 'signup', 'store', 'subs', 'subscriptions', 'team', 'teams', 'turbo', 'user', 'videos', 'wallet',
+  ]);
   // The computer's clock can be set back while Dropper runs: wrong when the PC starts, corrected minutes later (Desktop,
   // 2026-12-25: 16 hours ahead). A time kept until then lies ahead of the clock, and a wait counted from it would last as
   // long as the step, so a saved time more than a minute ahead does not count.
@@ -7110,7 +7116,7 @@ const ExtraPotionsCore = (() => {
   }
 
   // Later lists win field by field; rewards merge by ID, their `self` progress merged too. An enabled allow-list
-  // without channels is incomplete, so it does not replace a known channel list.
+  // without channels is incomplete, so it does not replace a known channel list, nor does an empty list of event rewards.
   function mergeCampaigns(...lists) {
     const merged = new Map();
     for (const campaign of lists.flat()) {
@@ -7126,6 +7132,7 @@ const ExtraPotionsCore = (() => {
       merged.set(key, {
         ...prior, ...campaign,
         allow: campaign?.allow?.isEnabled === false || campaign?.allow?.channels?.length ? campaign.allow : prior.allow || campaign.allow,
+        ...(prior.eventBasedDrops?.length && !campaign.eventBasedDrops?.length ? { eventBasedDrops: prior.eventBasedDrops } : {}),
         status: campaign?.status || prior?.status || '',
         game: { ...(prior?.game || {}), ...(campaign?.game || {}) },
         timeBasedDrops: [...drops.values()],
@@ -7137,6 +7144,7 @@ const ExtraPotionsCore = (() => {
   // The stored catalog keeps only the fields 4.0 uses (same shape 3.x cached).
   function compactCampaigns(campaigns) {
     const bool = (value, name) => typeof value === 'boolean' ? { [name]: value } : {};
+    const itemEdges = edges => (edges || []).filter(edge => edge?.benefit?.id).map(edge => ({ benefit: { id: edge.benefit.id } }));
     return (campaigns || []).slice(0, 250).map(campaign => ({
       id: campaign?.id || '', name: campaign?.name || '', status: campaign?.status || '', startAt: campaign?.startAt || '', endAt: campaign?.endAt || '',
       game: { id: campaign?.game?.id || '', name: campaign?.game?.name || '', displayName: campaign?.game?.displayName || '', slug: campaign?.game?.slug || '' },
@@ -7146,6 +7154,7 @@ const ExtraPotionsCore = (() => {
         isEnabled: campaign?.allow?.isEnabled !== false,
         channels: (campaign?.allow?.channels || []).slice(0, 250).map(channel => ({ id: channel?.id || '', name: channel?.name || channel?.login || '', login: channel?.login || channel?.name || '', displayName: channel?.displayName || '' })),
       },
+      ...(campaign?.eventBasedDrops?.length ? { eventBasedDrops: campaign.eventBasedDrops.map(drop => ({ id: drop?.id || '', benefitEdges: itemEdges(drop?.benefitEdges) })) } : {}),
       timeBasedDrops: campaignDrops(campaign).slice(0, 100).map(drop => ({
         id: drop?.id || '', name: drop?.name || drop?.benefitEdges?.[0]?.benefit?.name || '', startAt: drop?.startAt || '', endAt: drop?.endAt || '',
         requiredMinutesWatched: Number(drop?.requiredMinutesWatched || 0),
@@ -7155,7 +7164,9 @@ const ExtraPotionsCore = (() => {
           ...(['claimed', 'completed'].includes(item?.requirement) ? { requirement: item.requirement } : {}),
           ...bool(item?.requiresClaim, 'requiresClaim'),
         })),
-        benefitEdges: [{ benefit: { name: drop?.benefitEdges?.[0]?.benefit?.name || drop?.name || '', imageAssetURL: drop?.benefitEdges?.[0]?.benefit?.imageAssetURL || '' } }],
+        // Twitch's list of earned rewards names the items by ID (drops.js, earnedRewards), so every item's ID is kept.
+        benefitEdges: [{ benefit: { ...(drop?.benefitEdges?.[0]?.benefit?.id ? { id: drop.benefitEdges[0].benefit.id } : {}), name: drop?.benefitEdges?.[0]?.benefit?.name || drop?.name || '', imageAssetURL: drop?.benefitEdges?.[0]?.benefit?.imageAssetURL || '' } },
+          ...itemEdges(drop?.benefitEdges?.slice(1))],
         self: {
           isClaimed: Boolean(drop?.self?.isClaimed),
           ...bool(drop?.self?.hasPreconditionsMet, 'hasPreconditionsMet'),
@@ -7220,6 +7231,11 @@ const ExtraPotionsCore = (() => {
       }
       if (changed) store.setCampaignMemory({ updatedAt: at, campaigns: records });
       return records;
+    }
+    // Twitch counts on a campaign that was remembered as done: it is not, so its record goes.
+    function forget(list) {
+      const memory = store.campaignMemory(), wrong = list.filter(campaign => isCompleted(campaign, memory)).map(campaignKey);
+      if (wrong.length) store.setCampaignMemory({ updatedAt: now(), campaigns: Object.fromEntries(Object.entries(memory.campaigns).filter(([key]) => !wrong.includes(key))) });
     }
     // A full dashboard list (12 or more, as in 3.x) closes remembered open campaigns it no longer lists, except
     // inventory campaigns, the selected one and page rows. Records are marked closed, never deleted.
@@ -7336,7 +7352,7 @@ const ExtraPotionsCore = (() => {
     // What stands before a reward: its prerequisite rewards in the same campaign (shared rules in active-viewing.js).
     const prerequisites = (reward, campaign) => DropperActiveViewing.planPrerequisites(reward, campaignDrops(campaign));
 
-    return Object.freeze({ prerequisites, catalog, saveCatalog, remember, retireUnlisted, markCompleted, isCompleted, state, openGames, ignoreGame, extendIgnoredGames, priorityScorer, priorityRank, reconcileOrder, moveGame });
+    return Object.freeze({ prerequisites, catalog, saveCatalog, remember, forget, retireUnlisted, markCompleted, isCompleted, state, openGames, ignoreGame, extendIgnoredGames, priorityScorer, priorityRank, reconcileOrder, moveGame });
   }
 
   // Twitch's All campaigns page, read as 3.8.3 read it: while the viewer has it open, its open rows join the
@@ -7658,6 +7674,8 @@ const ExtraPotionsCore = (() => {
   // marks a campaign complete; the caller remembers campaigns through campaigns.remember.
   const WINNABLE_BUFFER_MS = 3 * 60 * 1000;
   const SHELL_MIN_WINDOW_MS = 15 * 60 * 1000;
+  // Opening the channel of a quest that counts on one channel only, and coming back.
+  const QUEST_DETOUR_MS = 5 * 60 * 1000;
   const FAR_FUTURE = Number.MAX_SAFE_INTEGER;
   const CAMPAIGN_STRATEGIES = ['priority', 'deadline', 'completion', 'shortest'];
   const CATEGORY_SLUG_ALIASES = Object.freeze({
@@ -7710,6 +7728,10 @@ const ExtraPotionsCore = (() => {
     return remaining <= 0 || remaining * 60 * 1000 <= usableMs;
   }
 
+  // The reward still finishes once such a quest is done. A row of the menu's list is a whole campaign, with its own time.
+  const minutesLeft = item => knownNumber(item?.remainingMinutes ?? item?.sequenceRemainingMinutes);
+  const fitsAfter = (item, quest, now) => fitsWindow({ ...item, remainingMinutes: minutesLeft(item) }, now + (minutesLeft(quest) || 0) * 60 * 1000 + QUEST_DETOUR_MS);
+
   // Twitch names the reward image differently by operation (3.x dropBenefitImage).
   const rewardImageOf = drop => cleanText(drop?.rewardImage || drop?.imageAssetURL || drop?.imageURL || drop?.imageUrl || drop?.benefitEdges?.[0]?.benefit?.imageAssetURL || '');
 
@@ -7722,6 +7744,8 @@ const ExtraPotionsCore = (() => {
       campaignId: campaign?.id || '', campaignKey: campaignKey(campaign), campaign: cleanText(campaign?.name) || game,
       campaignStartAt: campaign?.startAt || '', campaignEndAt: campaign?.endAt || drop?.endAt || '',
       endMs: ends.length ? Math.min(...ends) : FAR_FUTURE,
+      // The one channel this counts on that is live now (drops.js, rewardRows).
+      ...(campaign?.onlyOn ? { onlyOn: campaign.onlyOn } : {}),
     };
     if (!drop) return { ...target, id: '', dropInstanceID: '', name: target.campaign || 'Drop', rewardImage: '', dropStartAt: '', dropEndAt: '', percent: null, currentMinutes: null, requiredMinutes: null, remainingMinutes: null, needsDropDetails: true };
     const required = Number(drop.requiredMinutesWatched || 0);
@@ -7755,7 +7779,9 @@ const ExtraPotionsCore = (() => {
     return CAMPAIGN_STRATEGIES.includes(strategy) ? strategy : 'priority';
   }
   // Campaign Order: the shared ranking (priority, then the active game, deadline, margin, progress), re-sorted
-  // for the other strategies. Rewards that cannot finish always go last.
+  // for the other strategies. Rewards that cannot finish always go last. Outside My Priority, a reward that counts on
+  // one channel only goes first: it can be earned while that channel is live, the others also later. Only one already
+  // begun that would no longer finish afterwards goes before it.
   function rankRewards(candidates, { strategy = 'priority', priorityOf = () => 0, now, activeGame = '' } = {}) {
     const base = DropperActiveViewing.rankCampaignCandidates(candidates, { priorityOf, now, activeGame });
     const chosen = strategyOf(strategy);
@@ -7765,15 +7791,16 @@ const ExtraPotionsCore = (() => {
     const deadline = item => { const value = Number(item?.endMs); return Number.isFinite(value) ? value : FAR_FUTURE; };
     const completion = item => { const value = Number(item?.percent); return Number.isFinite(value) && item?.percent != null ? Math.max(0, Math.min(100, value)) : item?.sequenceInProgress ? 0.5 : 0; };
     const unfinishable = item => item?.sequenceFinishable === false ? 1 : 0;
-    return [...base].sort((a, b) => {
-      const feasible = unfinishable(a) - unfinishable(b);
-      if (feasible) return feasible;
+    const order = (a, b) => {
       if (chosen === 'deadline') { const delta = deadline(a) - deadline(b); if (delta) return delta; }
       if (chosen === 'completion') { const delta = completion(b) - completion(a) || remaining(a) - remaining(b); if (delta) return delta; }
       if (chosen === 'shortest') { const delta = remaining(a) - remaining(b); if (delta) return delta; }
       if (b.sequencePriority !== a.sequencePriority) return b.sequencePriority - a.sequencePriority;
       return (original.get(a) || 0) - (original.get(b) || 0);
-    });
+    };
+    const quest = base.filter(item => item?.onlyOn && !unfinishable(item)).sort(order)[0];
+    const turn = item => !quest ? 0 : item.onlyOn ? 1 : item.sequenceInProgress && !fitsAfter(item, quest, now) ? 0 : 2;
+    return [...base].sort((a, b) => unfinishable(a) - unfinishable(b) || turn(a) - turn(b) || order(a, b));
   }
 
   const sameTarget = (pick, target) => Boolean(pick && target && (
@@ -7805,11 +7832,10 @@ const ExtraPotionsCore = (() => {
     const viable = candidates.filter(item => fitsWindow(item, now));
     const group = preferredGameCandidates(viable.length ? viable : candidates, order, item => item.game);
     const ordered = group.length > 0 && order.includes(normalizeGameName(group[0].game));
-    const ranked = rank(group);
-    const ready = ranked.filter(item => !deferred.has(item.campaignKey) && !(item.needsDropDetails && detailsMissed(item.campaignKey)));
+    const ready = rank(group.filter(item => !deferred.has(item.campaignKey) && !(item.needsDropDetails && detailsMissed(item.campaignKey))));
     const keep = preferCurrent && current && !current.needsDropDetails && !rewardComplete(current) && fitsWindow(current, now);
     const next = (keep && ready.find(item => sameTarget(item, current))) || ready[0] || null;
-    return { next, blocked: !next && ordered ? ranked[0] : null, excluded: [...excluded] };
+    return { next, blocked: !next && ordered ? rank(group)[0] : null, excluded: [...excluded] };
   }
 
   // After a reward reaches full watch time: the next reward in the same campaign, if one can finish. The finished
@@ -7876,6 +7902,7 @@ const ExtraPotionsCore = (() => {
         key, id: campaign?.id || '', name: cleanText(campaign?.name) || game, game, startAt: campaign?.startAt || '', endAt: campaign?.endAt || '',
         endMs: endMs || FAR_FUTURE, campaign, sequenceRemainingMinutes: sequence.remainingMinutes, sequenceFinishable: sequence.finishable,
         sequenceMarginMinutes: sequence.marginMinutes, sequenceInProgress: sequence.inProgress, pendingClaims: sequence.pendingClaims, watchRewards: sequence.watchRewards,
+        ...(campaign.onlyOn ? { onlyOn: campaign.onlyOn } : {}),
       });
     }
     return rank([...byKey.values()]);
@@ -8000,6 +8027,8 @@ const ExtraPotionsCore = (() => {
       store.session.set('controller', value);
       return value;
     }
+    // Five minutes of earning end a round of the search (putOff): whoever's time is up may come back.
+    const roundOver = (session, at) => session.state === CONTROLLER_STATES.EARNING && at - Number(session.earningStartedAt || at) >= CONTROLLER_TIMING.discoveryDefer;
     function go(state, patch = {}, reason = '') {
       const previous = read(), at = now(), changed = previous.state !== state;
       const holdsWait = state === CONTROLLER_STATES.WAITING || state === CONTROLLER_STATES.PAUSED;
@@ -8011,8 +8040,7 @@ const ExtraPotionsCore = (() => {
         discoveryStartedAt: 'discoveryStartedAt' in patch ? patch.discoveryStartedAt : changed && previous.state === CONTROLLER_STATES.EARNING ? 0 : previous.discoveryStartedAt,
         // Streams set aside before this search: the one it was earned on, and any that failed before that one.
         failedBefore: 'discoveryStartedAt' in patch ? (patch.failed || previous.failed).length : previous.failedBefore,
-        // Five minutes of earning end a round of the search (putOff): whoever's time is up may come back.
-        putOffAt: 'putOffAt' in patch ? patch.putOffAt : changed && previous.state === CONTROLLER_STATES.EARNING && at - Number(previous.earningStartedAt || at) >= CONTROLLER_TIMING.discoveryDefer ? 0 : previous.putOffAt,
+        putOffAt: 'putOffAt' in patch ? patch.putOffAt : changed && roundOver(previous, at) ? 0 : previous.putOffAt,
         // The first-credit extension belongs to one verification of one stream.
         firstCreditWindow: 'firstCreditWindow' in patch ? Boolean(patch.firstCreditWindow) : Boolean(!changed && previous.firstCreditWindow && lower(previous.stream) === lower(patch.stream ?? previous.stream)),
         waitReason: 'waitReason' in patch ? cleanText(patch.waitReason) : holdsWait ? previous.waitReason : '',
@@ -8217,15 +8245,16 @@ const ExtraPotionsCore = (() => {
       return verifyCurrentChannel(target, at, reason) || go(CONTROLLER_STATES.FIND, { stream: '', failed: [], evidence: null, discoveryStartedAt: at }, reason);
     }
     // On start, a live channel already showing the saved target's game is verified where it is, unless the viewer
-    // excluded it or the campaign is limited to other channels (the filters category discovery applies).
+    // excluded it or the campaign is limited to other channels (the filters category discovery applies). Twitch names no
+    // reward campaigns for a channel, so one of those waits for the first credit as it does on a stream Dropper opened.
     function verifyCurrentChannel(target, at, reason) {
       const channel = login(), info = channel ? page.stream() : null;
       if (!channel || !info?.live || !info.game || !gameNamesMatch(target.game, info.game)) return null;
-      if ((settings().excludedChannels || []).map(lower).includes(channel)) return null;
+      if ((settings().excludedChannels || []).map(lower).includes(channel) || (target.onlyOn && lower(target.onlyOn) !== channel)) return null;
       const allowed = targetAllowList(target);
       if (allowed.length && !allowed.some(item => lower(item?.login ?? item) === channel)) return null;
       return go(CONTROLLER_STATES.VERIFY, {
-        stream: channel, evidence: { source: 'current-channel', dropsTagged: Boolean(info.dropsEnabled), game: info.game, seenAt: at },
+        stream: channel, evidence: { source: 'current-channel', gqlCampaignSupported: Boolean(target.onlyOn || campaignFor(target).rewardCampaign), dropsTagged: Boolean(info.dropsEnabled), game: info.game, seenAt: at },
         baseline: baselineOf(target), deadlineAt: at + CONTROLLER_TIMING.verify, mismatchSince: 0, offlineSince: 0,
       }, `${reason} · verifying current same-game channel`);
     }
@@ -8293,6 +8322,18 @@ const ExtraPotionsCore = (() => {
             select(at);
             return true;
           }
+        }
+      }
+      // A reward that counts on one channel only can be earned only while that channel is live, so it goes ahead of one that
+      // still finishes afterwards, also with Keep an Earning Stream: nothing being earned is lost by it (user, 2026-12-26).
+      // My Priority goes by its own order, above.
+      if (!reason && settings().campaignStrategy !== 'priority' && !target.onlyOn && pool().some(item => item.onlyOn)) {
+        // Picked as select() below will pick, or the two would send each other back and forth.
+        const first = pickNext(session, at, false, roundOver(session, at) ? active(session.deferred, at) : round(session, at)).next;
+        if (first?.onlyOn && fitsAfter(target, first, at)) {
+          go(CONTROLLER_STATES.SELECT, { target: null, stream: '', failed: [], evidence: null, verification: null, waitReason: '', flight: null }, `${first.campaign} counts only on ${first.onlyOn}, live now · ${target.campaign || target.game} can wait`);
+          select(at);
+          return true;
         }
       }
       if (!reason) {
@@ -8364,7 +8405,8 @@ const ExtraPotionsCore = (() => {
     // Full watch time: the next reward in the same campaign if one can finish, otherwise a new selection.
     function advance(finished, reason) {
       const at = now();
-      campaigns.remember(pool(), 'watch-progress-complete');
+      // Not the reward campaigns: what is listed of one can be a part of it. drops.js remembers those that are done.
+      campaigns.remember(pool().filter(item => !item.rewardCampaign), 'watch-progress-complete');
       const next = nextInCampaign(pool(), finished, { state: stateOf, now: at });
       requestPoll(next ? 'drop-earned-next-drop' : 'drop-earned-next-campaign');
       if (next) {
@@ -8372,7 +8414,10 @@ const ExtraPotionsCore = (() => {
         setStatus(`${finished.name || 'Drop'} Earned · Next Drop: ${next.name || 'Drop'}`);
         return true;
       }
-      go(CONTROLLER_STATES.SELECT, { target: null, completed: { game: finished.game, name: finished.name, id: finished.id, campaignKey: finished.campaignKey }, stream: '', failed: [], evidence: null, waitReason: '', deadlineAt: 0 }, `${finished.name || 'Drop'} earned · selecting next eligible campaign`);
+      // A finished reward campaign can leave Twitch's progress list before the list of earned rewards has it. Until both have
+      // been read again it would look new, so it is put off.
+      const deferred = finished.onlyOn || campaignFor(finished).rewardCampaign ? { ...read().deferred, [keyOf(finished)]: at + CONTROLLER_TIMING.discoveryDefer } : read().deferred;
+      go(CONTROLLER_STATES.SELECT, { target: null, deferred, completed: { game: finished.game, name: finished.name, id: finished.id, campaignKey: finished.campaignKey }, stream: '', failed: [], evidence: null, waitReason: '', deadlineAt: 0 }, `${finished.name || 'Drop'} earned · selecting next eligible campaign`);
       setStatus(`${finished.name || 'Drop'} Earned · Selecting next campaign`);
       return true;
     }
@@ -8382,6 +8427,7 @@ const ExtraPotionsCore = (() => {
       const target = session.target;
       if (!target || target.isClaimed || rewardComplete(target)) return bootstrap('Active Drop changed while finding a stream');
       if (!session.discoveryStartedAt) session = write({ ...session, discoveryStartedAt: at, failedBefore: session.failed.length });
+      if (target.onlyOn) return openOnlyChannel(session, target, at, manual);
       const slug = slugFor(target);
       if (!target.game || !slug) {
         requestPoll('routing-category-missing');
@@ -8421,6 +8467,27 @@ const ExtraPotionsCore = (() => {
       }, acl ? `Opening campaign-allowed stream ${candidate.login}` : tagged ? `Opening Drops-tagged stream ${candidate.login} for campaign verification` : `Opening category stream ${candidate.login} for Drop verification`);
       setStatus(acl ? `Opening ${candidate.login} For ${target.campaign || target.game}` : tagged ? `Opening ${candidate.login} · Verifying ${target.game} Campaign` : `Opening ${candidate.login} · Verifying Drops eligibility`);
       move(candidate.href, manual ? 'manual-stream-skip' : acl ? 'routing-open-campaign-acl-stream' : tagged ? 'routing-open-drops-verification-stream' : 'routing-open-probationary-stream', { manual });
+      return true;
+    }
+
+    // A reward that counts on one channel only: Twitch said that channel streams the game now, so it is opened without a
+    // look at the category. If it has failed, the campaign is put off like one without a stream, and for longer when Twitch
+    // counted nothing there: no other channel can do better.
+    function openOnlyChannel(session, target, at, manual) {
+      const channel = lower(target.onlyOn), wanted = target.campaign || target.game;
+      // move() leaves a stream page alone while it settles.
+      if (!manual && login() && login() !== channel && at - page.startedAt < CONTROLLER_TIMING.settle) return false;
+      if (session.failed.includes(channel)) {
+        const uncredited = Number(session.creditAttempts?.[keyOf(target)]?.expiresAt) > at;
+        const { excluded, deferred } = putOff(session, at, at + (uncredited ? CONTROLLER_TIMING.creditDefer : CONTROLLER_TIMING.discoveryDefer));
+        return go(CONTROLLER_STATES.SELECT, { target: null, deferred, putOffAt: at, discoveryStartedAt: 0, excluded, failed: [], stream: '', evidence: null, waitReason: '', deadlineAt: 0 }, `Temporarily deferred ${wanted} · ${channel} did not count`);
+      }
+      go(CONTROLLER_STATES.OPEN, {
+        slug: slugFor(target), stream: channel, baseline: baselineOf(target), deadlineAt: at + CONTROLLER_TIMING.navigation,
+        evidence: { source: 'campaign-acl', gqlCampaignSupported: true, dropsTagged: false, campaignAclMatched: true, campaignAllowListPresent: true, campaignAllowListMatch: true, seenAt: at },
+      }, `Opening campaign-allowed stream ${channel}`);
+      setStatus(`Opening ${channel} For ${wanted}`);
+      move(`https://www.twitch.tv/${channel}`, manual ? 'manual-stream-skip' : 'routing-open-campaign-acl-stream', { manual });
       return true;
     }
 
@@ -8879,11 +8946,6 @@ const ExtraPotionsCore = (() => {
   // Twitch page reading and the viewer's own playback: the only module that touches Twitch's DOM. The selectors,
   // text matchers and playback rules are 3.x's, carried over unchanged inside createPage (they were tuned against
   // live Twitch); only their inputs are injected. Removed in 4.0: picture-in-picture when away.
-  const RESERVED = new Set([
-    'directory', 'downloads', 'drops', 'friends', 'inventory', 'jobs', 'messages',
-    'moderator', 'p', 'popout', 'prime', 'privacy', 'products', 'search', 'settings',
-    'store', 'subs', 'subscriptions', 'turbo', 'user', 'videos', 'wallet',
-  ]);
   const STREAMING_TOGETHER_LABEL = /^stream(?:ing)?\s+together\b/i;
   const PROMO_STARTUP_SCAN_DELAY_MS = 8 * 1000;
   const PROMO_SCAN_INTERVAL_MS = 15 * 1000;
@@ -11691,12 +11753,22 @@ const ExtraPotionsCore = (() => {
   }
 
   // Page-scraped rows (`page:` IDs) give way to a real open campaign for the same game.
-  // Reward campaigns. Twitch lists them beside Drops campaigns with no game; the first word of the name is the
-  // search term ("GTAVI Launch Celebration"), and a category is accepted only when that word is its acronym or
-  // part of its name. Campaigns that list many participating categories are left alone.
+  // Reward campaigns. Twitch lists them beside Drops campaigns, some with their game (the Minecraft quests of December
+  // 2026). For one without, the first word of the name is the search term ("GTAVI Launch Celebration"), and a category is
+  // accepted only when that word is its acronym or part of its name; one that lists many participating categories is left alone.
   const REWARD_PROGRESS_MS = 5 * 60 * 1000;
   const REWARD_SEARCH_RETRY_MS = 6 * 60 * 60 * 1000;
   const rewardWord = campaign => cleanText(campaign?.name).split(/\s+/)[0] || '';
+  function rewardGame(campaign) {
+    const game = campaign?.game, name = cleanText(game?.displayName || game?.name);
+    return name ? { id: String(game.id || ''), name, slug: cleanText(game.slug) } : null;
+  }
+  // The channels a campaign's text says to watch ("Watch 15 minutes of /philza streaming Minecraft to earn …"): only they
+  // count. A name anywhere else in it, such as a chat command or a page to redeem on, is no channel to watch.
+  const CHANNEL_NAME = '(?:(?:https?:\\/\\/)?(?:www\\.)?twitch\\.tv)?\\/[a-z0-9_]{3,25}\\/?(?![\\w/-])';
+  const CHANNELS_TO_WATCH = new RegExp(`\\b(?:of|on|watch|watching|channels?|streamers?|creators?):?\\s+(${CHANNEL_NAME}(?:[\\s,(]+(?:(?:and|or|&)\\s+)?${CHANNEL_NAME})*)`, 'gi');
+  const rewardChannels = campaign => [...new Set([...cleanText(campaign?.summary).matchAll(CHANNELS_TO_WATCH)].flatMap(match => match[1].match(new RegExp(CHANNEL_NAME, 'gi')))
+    .map(name => name.replace(/\/$/, '').split('/').pop().toLowerCase()))].filter(login => !RESERVED.has(login)).slice(0, 10);
   function rewardWordMatchesGame(word, game) {
     const flat = value => cleanText(value).normalize('NFKD').toLowerCase().replace(/[^a-z0-9 ]+/g, '').trim();
     const wanted = flat(word).replace(/ /g, ''), words = flat(game).split(/\s+/).filter(Boolean);
@@ -11705,12 +11777,13 @@ const ExtraPotionsCore = (() => {
     return wanted === acronym || (wanted.length >= 4 && words.join('').includes(wanted));
   }
   const rewardWatchGroup = group => Number(group?.unlockRequirements?.minuteWatchedGoal) > 0 && !(Number(group?.unlockRequirements?.subsGoal) > 0);
-  const rewardCampaignWanted = (campaign, at) => Boolean(campaign?.id && rewardWord(campaign) && !/participating categories/i.test(cleanText(campaign.summary))
+  const rewardCampaignWanted = (campaign, at) => Boolean(campaign?.id && rewardWord(campaign) && (rewardGame(campaign) || !/participating categories/i.test(cleanText(campaign.summary)))
     && (!parseTime(campaign.endsAt) || parseTime(campaign.endsAt) > at) && (campaign.rewardGroups || []).some(rewardWatchGroup));
+  // The IDs of all items a Drop or a reward campaign's group gives.
+  const itemIds = giver => [...new Set([...(giver?.benefitEdges || []).map(edge => edge?.benefit?.id), ...(giver?.rewards || []).map(reward => reward?.id)].map(cleanText).filter(Boolean))];
   // One reward campaign in the shape of a Drops campaign. A reward that repeats (one hour a day, six times) becomes
   // one reward per repeat: the granted ones read claimed, and the next one opens when today's window ends.
-  function rewardCampaignRow(campaign, game, progress, at) {
-    const groups = Array.isArray(progress) ? progress.filter(group => cleanText(group?.progressCriteria?.requirementType).toUpperCase() === 'WATCH') : (campaign.rewardGroups || []).filter(rewardWatchGroup).slice(0, 1);
+  function rewardCampaignRow(campaign, game, groups, at, channels = [], onlyOn = '') {
     const drops = groups.flatMap(group => {
       const self = group.self || {}, repeat = Math.min(60, Math.max(1, Number(group.progressCriteria?.repeatableConfig?.repeatableTimes) || 1));
       const required = Number(group.progressCriteria?.requirements?.minutesWatched ?? group.unlockRequirements?.minuteWatchedGoal) || 0;
@@ -11732,6 +11805,7 @@ const ExtraPotionsCore = (() => {
     });
     if (!drops.length) return null;
     return { id: String(campaign.id), name: cleanText(campaign.name), status: 'ACTIVE', startAt: campaign.startsAt || '', endAt: campaign.endsAt || '', rewardCampaign: true,
+      ...(channels.length ? { allow: { isEnabled: true, channels: channels.map(login => ({ id: '', login, name: login, displayName: login })) }, onlyOn } : {}),
       game: { id: game.id, displayName: game.name, name: game.name, slug: game.slug }, timeBasedDrops: drops };
   }
 
@@ -11763,21 +11837,27 @@ const ExtraPotionsCore = (() => {
     let haveInventory = false;
     const details = new Map(), detailsMisses = new Map(), detailsAttempts = new Map();
     let sessionNote = null, sessionDrop = null, available = [];
-    // Rewards Twitch's Inventory lists as earned, by Drop ID ('CLAIMED' or 'CLAIMABLE'). A finished campaign leaves
-    // the in-progress list and the campaign list carries no progress, so this is the only sign that it is done.
-    let earned = new Map();
+    // Rewards Twitch's Inventory lists as earned ('CLAIMED' or 'CLAIMABLE'). A finished campaign leaves the in-progress
+    // list and the campaign list carries no progress, so this is the only sign that it is done. In November 2026 each
+    // entry named its Drop (`earned`, by Drop ID); in late December it names the campaign and the item instead
+    // (`earnedItems`, by campaign: [{ item, status }]), with one entry for every time the item was earned, and holds the
+    // newest 159 of them.
+    let earned = new Map(), earnedItems = new Map();
     let rewardList = [], rewardProgress = new Map(), rewardProgressAt = 0;
     // For progressReadAt: Twitch's reward progress list as last read and whether it came whole, and when rawInventory
     // was read, set with it so the two cannot part.
     let rewardProgressRows = [], rewardProgressWhole = false, rawInventoryAt = 0;
     const rewardGames = new Map();
+    // The channels reward campaigns name: the game each one streams now ('' when it is not live), and when Twitch said so.
+    let rewardLive = new Map(), rewardLiveAt = 0;
     let lastPollAt = 0, nextPollAt = now() + POLL_STARTUP_QUIET_MS, pendingReason = 'startup', inFlight = false, errorStreak = 0, lastError = '', dashboardAt = 0, dashboardWithheldAt = 0, dashboardBlockedUntil = 0, dashboardBlockedBare = false;
     const target = () => controller()?.snapshot().target || null;
     const isOpen = (campaign, at = now()) => campaigns.state(campaign, null, at).open;
 
     function campaignsFromMemory(at) {
-      const memory = store.campaignMemory();
-      return Object.entries(memory.campaigns || {}).filter(([, record]) => record && !record.completedAt && !['expired', 'completed', 'closed'].includes(cleanText(record.status).toLowerCase())
+      // A reward campaign comes from Twitch's own list or not at all: a record knows neither its channel nor its progress.
+      const memory = store.campaignMemory(), rewards = new Set(rewardList.map(campaignKey));
+      return Object.entries(memory.campaigns || {}).filter(([key, record]) => record && !rewards.has(key) && !record.completedAt && !['expired', 'completed', 'closed'].includes(cleanText(record.status).toLowerCase())
         && cleanText(record.game) && Math.max(0, Number(record.completedWatchDrops || 0)) < Math.max(1, Number(record.watchDrops || 1))
         // Seen with rewards but none to watch (subscription-only): never a routing shell (it targeted Warrior Jar
         // Alexander, an Elden Ring sub reward, live 2026-11-21 when Twitch withheld the campaign list).
@@ -11799,11 +11879,36 @@ const ExtraPotionsCore = (() => {
     function progressGroups() {
       return new Map([...rewardProgress].map(([id, groups]) => [id, new Set(groups.filter(group => cleanText(group?.progressCriteria?.requirementType).toUpperCase() === 'WATCH').map(group => String(group.id)))]));
     }
+    // The game a reward campaign counts in: Twitch's own, or the category its name led to.
+    const rewardGameOf = campaign => rewardGame(campaign) || (rewardGames.get(campaign.id)?.slug ? rewardGames.get(campaign.id) : null);
+    // Without progress from Twitch: the rewards already earned, and the first one that is not.
+    function rewardGroupsOf(campaign) {
+      const progress = rewardProgress.get(String(campaign.id));
+      if (progress) return progress.filter(group => cleanText(group?.progressCriteria?.requirementType).toUpperCase() === 'WATCH');
+      const groups = (campaign.rewardGroups || []).filter(rewardWatchGroup), done = earnedRewards({ id: campaign.id, rewardCampaign: true });
+      const next = groups.find(group => !done.has(String(group.id)));
+      return groups.filter(group => group === next || done.has(String(group.id)));
+    }
+    // Which of the channels it names streams its game now, leaving out those the viewer excluded.
+    function rewardLiveOn(campaign, at) {
+      const channels = rewardChannels(campaign);
+      if (!channels.length) return '';
+      const excluded = (store.settings().excludedChannels || []).map(name => cleanText(name).toLowerCase());
+      return channels.find(login => {
+        const live = rewardLive.get(login);
+        return live?.game && at - live.at < 2 * REWARD_PROGRESS_MS && !excluded.includes(login) && gameNamesMatch(live.game, rewardGameOf(campaign).name);
+      }) || '';
+    }
+    function rewardRow(campaign, at) {
+      const row = rewardCampaignRow(campaign, rewardGameOf(campaign), rewardGroupsOf(campaign), at, rewardChannels(campaign), rewardLiveOn(campaign, at));
+      return row && overlayEarned([row])[0];
+    }
     function rewardRows(at) {
-      // Until Twitch's reward progress has answered once, a row would read as unstarted (0 minutes) and be picked.
-      if (!rewardProgressAt) return [];
-      return rewardList.filter(campaign => rewardCampaignWanted(campaign, at) && rewardGames.get(campaign.id)?.slug)
-        .map(campaign => rewardCampaignRow(campaign, rewardGames.get(campaign.id), rewardProgress.get(String(campaign.id)) || null, at)).filter(Boolean);
+      // Until Twitch's reward progress and its inventory have answered once, a row would read as unstarted (0 minutes) and be picked.
+      if (!rewardProgressAt || !haveInventory) return [];
+      // A campaign that names channels counts on those only: until it is done, it is listed while one of them streams its game.
+      return rewardList.filter(campaign => rewardCampaignWanted(campaign, at) && rewardGameOf(campaign)).map(campaign => rewardRow(campaign, at))
+        .filter(row => row && (row.onlyOn !== '' || watchDropsComplete(row)));
     }
     function acceptRewardCampaigns(list) {
       if (!Array.isArray(list)) return false;
@@ -11863,7 +11968,7 @@ const ExtraPotionsCore = (() => {
       const wanted = rewardList.filter(campaign => rewardCampaignWanted(campaign, at));
       if (!wanted.length) return;
       try {
-        const unknown = wanted.find(campaign => { const known = rewardGames.get(campaign.id); return !known || (!known.slug && at - known.at >= REWARD_SEARCH_RETRY_MS); });
+        const unknown = wanted.find(campaign => { const known = rewardGame(campaign) || rewardGames.get(campaign.id); return !known || (known.at && !known.slug && at - known.at >= REWARD_SEARCH_RETRY_MS); });
         if (unknown) {
           const word = rewardWord(unknown);
           const rows = await twitch.request([{ op: 'searchGames', variables: { query: word, requestID: cleanText(globalThis.crypto?.randomUUID?.() || `${at}`) } }]);
@@ -11873,14 +11978,42 @@ const ExtraPotionsCore = (() => {
           log('reward-campaign', game ? `Reward campaign ${cleanText(unknown.name)} counts in ${cleanText(game.displayName || game.name)}` : `No Twitch category found for reward campaign ${cleanText(unknown.name)}`);
           if (game) page.rememberSlug?.(cleanText(game.displayName || game.name), cleanText(game.slug), 'twitch-gql');
         }
-        if (!wanted.some(campaign => rewardGames.get(campaign.id)?.slug)) return;
+        const listed = wanted.filter(rewardGameOf);
+        if (!listed.length) return;
         const selected = cleanText(target()?.campaignKey || target()?.campaignId).toLowerCase();
         const active = wanted.some(campaign => String(campaign.id).toLowerCase() === selected);
-        if (rewardProgressAt && !active && at - rewardProgressAt < REWARD_PROGRESS_MS) return;
-        const rows = await twitch.request([{ op: 'rewardInventory' }]);
-        acceptRewardProgress(rows[0]?.data?.currentUser?.inventory?.viewerRewardDropCampaignsInProgress, at, errorFree(rows[0]));
+        if (!rewardProgressAt || active || at - rewardProgressAt >= REWARD_PROGRESS_MS) {
+          const rows = await twitch.request([{ op: 'rewardInventory' }]);
+          if (acceptRewardProgress(rows[0]?.data?.currentUser?.inventory?.viewerRewardDropCampaignsInProgress, at, errorFree(rows[0]))) rememberRewards(listed, at);
+        }
+        await loadRewardChannels(listed, at);
       } catch (error) {
         log('reward-campaign', 'Reward campaign data unavailable', { message: cleanText(error?.message || error).slice(0, 160) });
+      }
+    }
+    // Twitch's list of earned rewards is short, so a reward campaign that is done is remembered while the list still says
+    // so. One that Twitch counts on is not done, whatever was remembered.
+    function rememberRewards(listed, at) {
+      const rows = listed.map(campaign => rewardRow(campaign, at)).filter(Boolean), counted = row => rewardProgress.has(row.id);
+      campaigns.forget(rows.filter(row => counted(row) && !watchDropsComplete(row)));
+      if (rewardProgressWhole) campaigns.remember(rows.filter(row => !counted(row) && watchDropsComplete(row) && !campaigns.isCompleted(row)), 'reward-campaigns');
+    }
+    // Whether the channels that open reward campaigns name are live, and in which game: one request every five minutes.
+    async function loadRewardChannels(listed, at) {
+      if (rewardLiveAt && at - rewardLiveAt < REWARD_PROGRESS_MS) return;
+      const open = listed.filter(campaign => rewardChannels(campaign).length && parseTime(campaign.startsAt) <= at && !watchDropsComplete(rewardRow(campaign, at)));
+      const logins = [...new Set(open.flatMap(rewardChannels))].slice(0, 20);
+      if (!logins.length) return;
+      rewardLiveAt = at;
+      const rows = await twitch.request(logins.map(channel => ({ op: 'streamInfo', variables: { channel } })));
+      const before = new Set(open.filter(campaign => rewardLiveOn(campaign, at)).map(campaign => campaign.id));
+      rewardLive = new Map(logins.map((login, index) => {
+        const user = rows[index]?.data?.user, game = user?.broadcastSettings?.game || user?.stream?.game;
+        return [login, { game: user?.stream && cleanText(user.login).toLowerCase() === login ? cleanText(game?.displayName || game?.name) : '', at }];
+      }));
+      for (const campaign of open) {
+        const login = rewardLiveOn(campaign, at);
+        if (login && !before.has(campaign.id)) log('reward-campaign', `Reward campaign ${cleanText(campaign.name)} counts on ${login}, live in ${rewardGameOf(campaign).name}`);
       }
     }
     // The dashboard lists each reward's requirement but not the viewer's progress; only campaigns with progress are in
@@ -11894,13 +12027,33 @@ const ExtraPotionsCore = (() => {
         return { ...campaign, timeBasedDrops: dropsOf(campaign).map(drop => unknown(drop) ? { ...drop, self: { ...(drop.self || {}), currentMinutesWatched: 0 } } : drop) };
       });
     }
+    // The rewards of a campaign that is not in progress which Twitch's earned list covers: Drop ID to status. Twitch names
+    // the item and not the reward, so an item counts once the list has an entry for every reward that gives it, those for a
+    // subscription or an event included. With fewer entries, or where some reward's items are not known, the rewards stay
+    // open: watching for one again is better than never earning it.
+    function earnedRewards(campaign) {
+      const key = campaignKey(campaign), id = String(campaign?.id), entries = earnedItems.get(key), found = new Map();
+      const done = campaign?.rewardCampaign && campaigns.isCompleted(campaign);
+      if ((!entries && !done) || inProgressKeys.has(key) || rewardProgress.has(id)) return found;
+      const givers = campaign.rewardCampaign ? rewardList.find(item => String(item.id) === id)?.rewardGroups || [] : [...dropsOf(campaign), ...(campaign.eventBasedDrops || [])];
+      if (done) return new Map(givers.map(giver => [String(giver?.id), 'CLAIMED']));
+      const items = givers.map(itemIds);
+      if (!items.every(ids => ids.length)) return found;
+      for (const item of new Set(items.flat())) {
+        const got = entries.filter(entry => entry.item === item), of = givers.filter((_, index) => items[index].includes(item));
+        if (got.length < of.length) continue;
+        const status = got.every(entry => entry.status === 'CLAIMED') ? 'CLAIMED' : 'CLAIMABLE';
+        for (const giver of of) found.set(String(giver.id), status);
+      }
+      return found;
+    }
     function overlayEarned(list) {
-      if (!earned.size) return list;
       return list.map(campaign => {
-        const drops = dropsOf(campaign);
-        if (!drops.some(drop => earned.has(String(drop?.id)))) return campaign;
+        const drops = dropsOf(campaign), items = earnedRewards(campaign);
+        const statusOf = drop => earned.get(String(drop?.id)) || items.get(String(drop?.id));
+        if (!drops.some(statusOf)) return campaign;
         return { ...campaign, timeBasedDrops: drops.map(drop => {
-          const status = earned.get(String(drop?.id));
+          const status = statusOf(drop);
           if (!status) return drop;
           const required = Number(drop.requiredMinutesWatched) || 0;
           return { ...drop, self: { ...(drop.self || {}), currentMinutesWatched: Math.max(required, Number(drop.self?.currentMinutesWatched) || 0), isClaimed: status === 'CLAIMED' || Boolean(drop.self?.isClaimed) } };
@@ -11934,7 +12087,11 @@ const ExtraPotionsCore = (() => {
       if (/^\d{1,32}$/.test(viewerId)) store.session.set('viewerId', viewerId);
       const earnedEdges = row?.data?.currentUser?.inventory?.earnedDropRewards?.edges;
       if (Array.isArray(earnedEdges)) {
-        earned = new Map(earnedEdges.map(edge => [cleanText(edge?.node?.group?.id), cleanText(edge?.node?.status).toUpperCase()]).filter(([id, status]) => id && ['CLAIMED', 'CLAIMABLE'].includes(status)));
+        const nodes = earnedEdges.map(edge => ({ drop: cleanText(edge?.node?.group?.id), key: cleanText(edge?.node?.campaign?.id).toLowerCase(), item: cleanText(edge?.node?.item?.id), status: cleanText(edge?.node?.status).toUpperCase() }))
+          .filter(node => ['CLAIMED', 'CLAIMABLE'].includes(node.status));
+        earned = new Map(nodes.filter(node => node.drop).map(node => [node.drop, node.status]));
+        earnedItems = new Map();
+        for (const { key, item, status } of nodes) if (key && item) earnedItems.set(key, [...(earnedItems.get(key) || []), { item, status }]);
       }
       claims?.nativeEvidence(row?.data?.currentUser?.inventory, result.campaigns);
       inProgressKeys = new Set(result.campaigns.map(campaignKey).filter(Boolean));
@@ -11994,8 +12151,11 @@ const ExtraPotionsCore = (() => {
         return false;
       };
       if (!campaign?.id) return skip('campaign no longer listed');
+      if (campaign.rewardCampaign) return skip('Twitch has none for a reward campaign');
       const record = dropsOf(campaign).find(drop => String(drop?.id) === String(selected?.id));
-      const incomplete = Boolean(!waiting && selected && (!record || !cleanText(record.name || record.benefitEdges?.[0]?.benefit?.name) || !(Number(record.requiredMinutesWatched) > 0)));
+      // Something was earned in this campaign, and not every reward's items are known: the lookup tells which reward it was.
+      const unnamed = Boolean(record && earnedItems.has(key) && !inProgressKeys.has(key) && !details.has(key) && !dropsOf(campaign).every(drop => itemIds(drop).length));
+      const incomplete = Boolean(!waiting && selected && (!record || unnamed || !cleanText(record.name || record.benefitEdges?.[0]?.benefit?.name) || !(Number(record.requiredMinutesWatched) > 0)));
       // Twitch credits another reward of the same campaign: one lookup to learn its prerequisites (3.x).
       const sibling = Boolean(!waiting && selected && sessionDrop && cleanText(sessionDrop.campaignKey || sessionDrop.campaignId).toLowerCase() === key && String(sessionDrop.id) !== String(selected.id) && !details.has(key));
       if (!waiting && !incomplete && !sibling) return false;
@@ -12207,7 +12367,7 @@ const ExtraPotionsCore = (() => {
     return Object.freeze({
       campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, progressReadAt, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
       channelDiscovery: key => channelDiscovery.has(key) && detailsMissed(key), detailsMissed, poll, heartbeat, request, markClaimed, interval, ingest,
-      snapshot: () => ({ inventoryHealth, haveInventory, lastPollAt, nextPollAt, errorStreak, lastError, dashboardAt, details: details.size, session: sessionNote, earnedRewards: earned.size,
+      snapshot: () => ({ inventoryHealth, haveInventory, lastPollAt, nextPollAt, errorStreak, lastError, dashboardAt, details: details.size, session: sessionNote, earnedRewards: Math.max(earned.size, [...earnedItems.values()].flat().length),
         viewerId: /^\d{1,32}$/.test(cleanText(store.session.get('viewerId', ''))), twitch: twitch.snapshot?.() || null, pageData: page.data?.() || null }),
     });
   }
@@ -12729,7 +12889,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.13': ["When the first campaigns in line have no live stream, or only streams without Drops, the others get their turn. Before, the search could go in circles for hours, or stop for five minutes after two failed streams.","A reward in progress is kept while it can still finish. If it cannot, a shorter reward of the same campaign is earned instead of giving up the whole campaign.","A Twitch page that stays gray is loaded again, finished rewards are claimed even when Twitch or Kick does not answer at first, and games such as Blue Protocol: Star Resonance are found again.","Built on Core 3.19.2."],
+    '4.3.14': ["Reward campaigns such as the Minecraft quests count in the game Twitch names for them. Before, the game was guessed from the quest's name, so Snowball Showdown was looked for in Snowballz.","A quest that counts on one channel only is listed while that channel streams the game. It goes ahead of a reward that still finishes afterwards, except in My Priority, where your order decides.","Rewards you have already earned are recognized again after a change at Twitch. Before, a finished campaign could be watched a second time.","Built on Core 3.19.2."],
+    '4.3.13': [],
     '4.3.12': [],
     '4.3.11': [],
     '4.3.10': [],
@@ -15483,7 +15644,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.13';
+  const APP_VERSION = '4.3.14';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;

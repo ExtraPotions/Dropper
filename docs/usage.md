@@ -18,7 +18,7 @@ Stream switching starts at **Follow Campaign Order** in the first eligible tab. 
 - **Check eligibility:** see whether the stream you are watching matches the campaign: account, campaign, reward, game, and stream.
 - **Keep rewards in reach:** browse open campaigns, review your history, and open your Drops inventory from the menu. Finished watch-Drop campaigns leave the campaign list.
 - **Choose your games:** follow the games you care about and ignore the rest.
-- **Reward campaigns:** a Twitch reward campaign that names a game, such as a launch celebration, appears under that game's category. A reward that repeats daily shows each day as its own step.
+- **Reward campaigns:** a Twitch reward campaign for a game, such as a launch celebration, appears under that game's category. A reward that repeats daily shows each day as its own step. A quest that counts on one channel only, such as a creator's quest in an event, is listed while that channel streams the game; it goes ahead of a reward that still finishes afterwards, except in **My Priority**, where your order decides.
 - **Turn Dropper off:** turn off **Settings → Enable Dropper** to pause Dropper on Twitch. Progress and the menu stay; your settings are kept. Turn it on again to resume.
 - **Site theme:** choose Light, Dark or System in **Look → Site Theme**. System follows your device. Twitch's functional purchase, live and status colors keep their meaning.
 

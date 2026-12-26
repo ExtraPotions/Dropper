@@ -1,3 +1,10 @@
+## 4.3.14 — 2026-12-26
+
+- Reward campaigns such as the Minecraft quests count in the game Twitch names for them. Before, the game was guessed from the quest's name, so Snowball Showdown was looked for in Snowballz.
+- A quest that counts on one channel only is listed while that channel streams the game. It goes ahead of a reward that still finishes afterwards, except in My Priority, where your order decides.
+- Rewards you have already earned are recognized again after a change at Twitch. Before, a finished campaign could be watched a second time.
+- Built on Core 3.19.2.
+
 ## 4.3.13 — 2026-12-25
 
 - When the first campaigns in line have no live stream, or only streams without Drops, the others get their turn. Before, the search could go in circles for hours, or stop for five minutes after two failed streams.
