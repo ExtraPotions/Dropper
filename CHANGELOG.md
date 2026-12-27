@@ -1,3 +1,10 @@
+## 4.3.15 — 2026-12-27
+
+- While another window is in front of Twitch, a stream that stops counting minutes is now left after about eleven minutes. Before, it was kept for as long as Twitch stayed behind that window.
+- The same goes for a stream whose page shows no category. Slow counting or a lost internet connection does not end a stream this way.
+- After such a stream the next page is loaded fresh, also in a hidden window.
+- Built on Core 3.19.2.
+
 ## 4.3.14 — 2026-12-26
 
 - Reward campaigns such as the Minecraft quests count in the game Twitch names for them. Before, the game was guessed from the quest's name, so Snowball Showdown was looked for in Snowballz.
