@@ -1,3 +1,9 @@
+## 4.3.16 — 2026-12-27
+
+- If Twitch ends a Minecraft quest or another reward campaign early, its stream is no longer kept while another window is in front of Twitch. It is left after about eleven minutes, like any stream that stops counting.
+- When the internet connection is lost right after a page load, the stream now gets its full ten minutes to count again once the connection is back.
+- Built on Core 3.19.2.
+
 ## 4.3.15 — 2026-12-27
 
 - While another window is in front of Twitch, a stream that stops counting minutes is now left after about eleven minutes. Before, it was kept for as long as Twitch stayed behind that window.

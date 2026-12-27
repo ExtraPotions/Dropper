@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.15
+// @version      4.3.16
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["While another window is in front of Twitch, a stream that stops counting minutes is now left after about eleven minutes. Before, it was kept for as long as Twitch stayed behind that window.","The same goes for a stream whose page shows no category. Slow counting or a lost internet connection does not end a stream this way.","After such a stream the next page is loaded fresh, also in a hidden window.","Built on Core 3.19.2."]
+// Dropper notes: ["If Twitch ends a Minecraft quest or another reward campaign early, its stream is no longer kept while another window is in front of Twitch. It is left after about eleven minutes, like any stream that stops counting.","When the internet connection is lost right after a page load, the stream now gets its full ten minutes to count again once the connection is back.","Built on Core 3.19.2."]
 
 
 // Dropper Manager Metadata
@@ -8702,7 +8702,7 @@ const ExtraPotionsCore = (() => {
       // 300). The ten minutes start over with a page load, after a sleep or an outage, and when its player loads late: Twitch
       // needs a minute or two from there.
       const readAt = Number(data.minutesReadAt?.(target)) || 0;
-      if (readAt > minutesAt) { if (minutesAt && readAt - minutesAt > CONTROLLER_TIMING.unread) backSince = at; minutesAt = readAt; }
+      if (readAt > minutesAt) { if (readAt - (minutesAt || Number(page.startedAt) || 0) > CONTROLLER_TIMING.unread) backSince = at; minutesAt = readAt; }
       const uncounted = anchor > 0 && at - Math.max(anchor, Number(page.startedAt) || 0, backSince, loadedAt) >= CONTROLLER_TIMING.uncounted;
       // A stream that has not started in a hidden window cannot earn; say so instead of "Earning" or blaming Twitch's credit.
       const unstartedText = notStarted && health.backgrounded ? `Stream has not started in the hidden window · Holding ${channel}` : '';
@@ -11869,7 +11869,7 @@ const ExtraPotionsCore = (() => {
     // (`earnedItems`, by campaign: [{ item, status }]), with one entry for every time the item was earned, and holds the
     // newest 159 of them.
     let earned = new Map(), earnedItems = new Map();
-    let rewardList = [], rewardProgress = new Map(), rewardProgressAt = 0;
+    let rewardList = [], rewardListRead = false, rewardProgress = new Map(), rewardProgressAt = 0;
     // For progressReadAt: Twitch's reward progress list as last read and whether it came whole, and when rawInventory
     // was read, set with it so the two cannot part.
     let rewardProgressRows = [], rewardProgressWhole = false, rawInventoryAt = 0;
@@ -11937,9 +11937,14 @@ const ExtraPotionsCore = (() => {
       return rewardList.filter(campaign => rewardCampaignWanted(campaign, at) && rewardGameOf(campaign)).map(campaign => rewardRow(campaign, at))
         .filter(row => row && (row.onlyOn !== '' || watchDropsComplete(row)));
     }
-    function acceptRewardCampaigns(list) {
+    // Only a list that came whole (no error in the reply, a text ID on every row) says that a campaign is over. Any other adds what is
+    // new in it and takes nothing away: after a page load the first one often comes with an error, because Twitch withholds its
+    // list of Drops until its page's own token is known.
+    function acceptRewardCampaigns(list, sound = true) {
       if (!Array.isArray(list)) return false;
-      rewardList = list.filter(campaign => campaign && typeof campaign === 'object' && campaign.id);
+      const rows = list.filter(rowKey), whole = sound && rows.length === list.length;
+      rewardList = whole ? rows : [...rewardList, ...rows.filter(row => !rewardList.some(known => rowKey(known) === rowKey(row)))];
+      rewardListRead ||= whole;
       return true;
     }
     function acceptRewardProgress(list, at, sound = true) {
@@ -11978,10 +11983,11 @@ const ExtraPotionsCore = (() => {
     // When the list that holds a reward's watched minutes last came back whole, with the reward in it or not. A quest's
     // are in the list of reward campaigns, and a minute counted there shows only once Twitch has given everything rewardRows
     // needs; after a page load that comes later than the inventory. That none of its channels streams its game is an answer.
+    // One that Twitch's whole list no longer has is over (the Minecraft quests run "while supplies last"): it goes by the inventory again.
     function minutesReadAt(reward) {
       const key = cleanText(reward?.campaignKey || reward?.campaignId).toLowerCase(), own = row => typeof row?.id === 'string' && row.id.toLowerCase() === key;
       const quest = rewardList.find(own), at = now();
-      if (!quest && !reward?.rewardCampaign && !reward?.onlyOn && !rewardProgressRows.some(own)) return inventoryHealth.lastValidAt;
+      if (!quest && (rewardListRead || (!reward?.rewardCampaign && !reward?.onlyOn && !rewardProgressRows.some(own)))) return inventoryHealth.lastValidAt;
       const shown = quest && haveInventory && rewardGameOf(quest) && (rewardLiveOn(quest, at) || rewardChannels(quest).every(login => channelKnown(login, at)));
       return shown && rewardProgressWhole ? rewardProgressAt : 0;
     }
@@ -12280,7 +12286,7 @@ const ExtraPotionsCore = (() => {
         acceptInventory(rows[index++], at);
         if (dashboard) {
           const row = rows[index++];
-          acceptRewardCampaigns(row?.data?.rewardCampaignsAvailableToUser);
+          acceptRewardCampaigns(row?.data?.rewardCampaignsAvailableToUser, errorFree(row));
           if (integrityDenied(row)) { dashboardBlockedUntil = at + DETAILS_MISS_TTL_MS; dashboardBlockedBare = bare; }
           if (!acceptDashboard(row?.data?.currentUser?.dropCampaigns, at) && at - dashboardWithheldAt >= DETAILS_MISS_TTL_MS) {
             dashboardWithheldAt = at;
@@ -12355,7 +12361,7 @@ const ExtraPotionsCore = (() => {
         const found = data.user?.dropCampaign || data.dropCampaign;
         if (found?.id && Array.isArray(dropsOf(found))) detailed.push(found);
         if (Array.isArray(data.currentUser?.dropCampaigns)) dashboard = data.currentUser.dropCampaigns;
-        if (acceptRewardCampaigns(data.rewardCampaignsAvailableToUser)) rewards = true;
+        if (acceptRewardCampaigns(data.rewardCampaignsAvailableToUser, operations?.[index]?.name === GQL_OPS.viewerDropsDashboard.name)) rewards = true;
         if (acceptRewardProgress(data.currentUser?.inventory?.viewerRewardDropCampaignsInProgress, at)) rewards = true;
         if (data.currentUser?.dropCurrentSession || data.currentUser?.dropCurrentSessionContext) sessionRow = row;
         if (operations?.[index]?.name === GQL_OPS.streamInfo.name && data.user && typeof data.user === 'object' && Object.hasOwn(data.user, 'stream')) {
@@ -12927,7 +12933,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.15': ["While another window is in front of Twitch, a stream that stops counting minutes is now left after about eleven minutes. Before, it was kept for as long as Twitch stayed behind that window.","The same goes for a stream whose page shows no category. Slow counting or a lost internet connection does not end a stream this way.","After such a stream the next page is loaded fresh, also in a hidden window.","Built on Core 3.19.2."],
+    '4.3.16': ["If Twitch ends a Minecraft quest or another reward campaign early, its stream is no longer kept while another window is in front of Twitch. It is left after about eleven minutes, like any stream that stops counting.","When the internet connection is lost right after a page load, the stream now gets its full ten minutes to count again once the connection is back.","Built on Core 3.19.2."],
+    '4.3.15': [],
     '4.3.14': [],
     '4.3.13': [],
     '4.3.12': [],
@@ -15683,7 +15690,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.15';
+  const APP_VERSION = '4.3.16';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
