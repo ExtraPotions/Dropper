@@ -1,3 +1,8 @@
+## 4.3.17 — 2026-12-28
+
+- A new icon: a violet drop in a metal setting, on the launcher, in the menu and in your script manager.
+- Built on Core 3.19.3.
+
 ## 4.3.16 — 2026-12-27
 
 - If Twitch ends a Minecraft quest or another reward campaign early, its stream is no longer kept while another window is in front of Twitch. It is left after about eleven minutes, like any stream that stops counting.
