@@ -1,3 +1,8 @@
+## 4.3.18 — 2026-12-28
+
+- When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.
+- Built on Core 3.19.3.
+
 ## 4.3.17 — 2026-12-28
 
 - A new icon: a violet drop in a metal setting, on the launcher, in the menu and in your script manager.

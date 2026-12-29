@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.17
+// @version      4.3.18
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["A new icon: a violet drop in a metal setting, on the launcher, in the menu and in your script manager.","Built on Core 3.19.3."]
+// Dropper notes: ["When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.","Built on Core 3.19.3."]
 
 
 // Dropper Manager Metadata
@@ -8251,19 +8251,36 @@ const ExtraPotionsCore = (() => {
       if (Number(session.deferred?.[keyOf(target)]) > at) return select(at);
       return verifyCurrentChannel(target, at, reason) || go(CONTROLLER_STATES.FIND, { stream: '', failed: [], evidence: null, discoveryStartedAt: at }, reason);
     }
+    // The channels a search would open for a reward: not excluded by the viewer, the quest's own, on the campaign's channel list.
+    function admits(target, channel) {
+      if ((settings().excludedChannels || []).map(lower).includes(channel) || (target.onlyOn && lower(target.onlyOn) !== channel)) return false;
+      const allowed = targetAllowList(target);
+      return !allowed.length || allowed.some(item => lower(item?.login ?? item) === channel);
+    }
     // On start, a live channel already showing the saved target's game is verified where it is, unless the viewer
     // excluded it or the campaign is limited to other channels (the filters category discovery applies). Twitch names no
     // reward campaigns for a channel, so one of those waits for the first credit as it does on a stream Dropper opened.
-    function verifyCurrentChannel(target, at, reason) {
+    function verifyCurrentChannel(target, at, reason, proof = {}) {
       const channel = login(), info = channel ? page.stream() : null;
-      if (!channel || !info?.live || !info.game || !gameNamesMatch(target.game, info.game)) return null;
-      if ((settings().excludedChannels || []).map(lower).includes(channel) || (target.onlyOn && lower(target.onlyOn) !== channel)) return null;
-      const allowed = targetAllowList(target);
-      if (allowed.length && !allowed.some(item => lower(item?.login ?? item) === channel)) return null;
+      if (!channel || !info?.live || !info.game || !gameNamesMatch(target.game, info.game) || !admits(target, channel)) return null;
       return go(CONTROLLER_STATES.VERIFY, {
-        stream: channel, evidence: { source: 'current-channel', gqlCampaignSupported: Boolean(target.onlyOn || campaignFor(target).rewardCampaign), dropsTagged: Boolean(info.dropsEnabled), game: info.game, seenAt: at },
+        stream: channel, evidence: { source: 'current-channel', gqlCampaignSupported: Boolean(target.onlyOn || campaignFor(target).rewardCampaign), dropsTagged: Boolean(info.dropsEnabled), game: info.game, seenAt: at, ...proof },
         baseline: baselineOf(target), deadlineAt: at + CONTROLLER_TIMING.verify, mismatchSince: 0, offlineSince: 0,
       }, `${reason} · verifying current same-game channel`);
+    }
+    // The next reward of a campaign: verified on the stream this tab is on when a search could pick that one too, and a stream is
+    // searched otherwise. Searching after every reward lost twenty minutes when Twitch's pages did not load just then (live,
+    // 2026-12-28). A stream Twitch calls offline, or whose player never loaded or has stopped, earns nothing and is not kept.
+    function onward(next, at, reason) {
+      const session = read(), health = page.health?.() || {};
+      const staying = onItsStream(session) && !(session.evidence?.gqlOfflineCount > 0) && health.loaded !== false && !['error', 'ended'].includes(health.playback);
+      const { target } = go(CONTROLLER_STATES.FIND, { target: adopt(next), stream: '', failed: [], evidence: null, waitReason: '', deadlineAt: 0, discoveryStartedAt: at, finalPollFor: '' }, reason);
+      const listed = targetAllowList(target).length > 0;
+      if (!staying || !verifyCurrentChannel(target, at, reason, { source: 'kept-stream', campaignAclMatched: listed, campaignAllowListPresent: listed, campaignAllowListMatch: listed })) return false;
+      // As on a page just loaded: what Twitch said about the channel before proves nothing for this reward, and it is asked at once.
+      data.forgetChannel();
+      requestPoll('routing-stream-arrival', true);
+      return true;
     }
 
     // A reward whose stream is open is left only when it cannot finish at a minute a minute from Twitch's last count (three
@@ -8295,6 +8312,8 @@ const ExtraPotionsCore = (() => {
       const target = session.target;
       if (!target) return false;
       if (target.isClaimed) {
+        const next = onItsStream(session) && nextInCampaign(pool(), target, { state: stateOf, now: at });
+        if (next && onward(next, at, 'Twitch confirms the selected reward was already claimed')) return true;
         go(CONTROLLER_STATES.SELECT, { target: null, stream: '', evidence: null, waitReason: '' }, 'Twitch confirms the selected reward was already claimed · selecting next reward');
         return true;
       }
@@ -8417,7 +8436,7 @@ const ExtraPotionsCore = (() => {
       const next = nextInCampaign(pool(), finished, { state: stateOf, now: at });
       requestPoll(next ? 'drop-earned-next-drop' : 'drop-earned-next-campaign');
       if (next) {
-        go(CONTROLLER_STATES.FIND, { target: adopt(next), stream: '', failed: [], evidence: null, waitReason: '', deadlineAt: 0, discoveryStartedAt: at }, `${finished.name || 'Drop'} earned · continuing ${finished.campaign || finished.game || 'campaign'}`);
+        onward(next, at, `${finished.name || 'Drop'} earned · continuing ${finished.campaign || finished.game || 'campaign'}`);
         setStatus(`${finished.name || 'Drop'} Earned · Next Drop: ${next.name || 'Drop'}`);
         return true;
       }
@@ -8550,6 +8569,10 @@ const ExtraPotionsCore = (() => {
           return go(CONTROLLER_STATES.FIND, { failed: failedWith(session, target), stream: '', evidence: null, mismatchSince: 0, offlineSince: 0, deadlineAt: 0 }, 'Verification route changed before target stream stabilized');
         }
         return false;
+      }
+      // A kept stream is left as soon as a search would no longer pick it, until it has earned for this reward.
+      if (channel && session.evidence?.source === 'kept-stream' && !session.evidence.verifiedChannel && !admits(targetReward, channel)) {
+        return go(CONTROLLER_STATES.FIND, { failed: failedWith(session, channel), stream: '', evidence: null, mismatchSince: 0, offlineSince: 0, deadlineAt: 0 }, `Rejected ${channel} · it no longer counts for ${targetReward.campaign || targetReward.game}`);
       }
       if (at - page.startedAt < CONTROLLER_TIMING.settle) { setStatus(`Loading ${target || channel || targetReward?.game} Before verification…`); return false; }
       if (!channel || streamLive === false) {
@@ -11862,7 +11885,7 @@ const ExtraPotionsCore = (() => {
     let inventory = [], rawInventory = [], inventoryHealth = { valid: false, status: 'not-seen', at: 0, lastValidAt: 0 }, inProgressKeys = new Set();
     let haveInventory = false;
     const details = new Map(), detailsMisses = new Map(), detailsAttempts = new Map();
-    let sessionNote = null, sessionDrop = null, available = [];
+    let sessionNote = null, sessionDrop = null, available = [], arrivals = 0;
     // Rewards Twitch's Inventory lists as earned ('CLAIMED' or 'CLAIMABLE'). A finished campaign leaves the in-progress
     // list and the campaign list carries no progress, so this is the only sign that it is done. In November 2026 each
     // entry named its Drop (`earned`, by Drop ID); in late December it names the campaign and the item instead
@@ -12208,11 +12231,12 @@ const ExtraPotionsCore = (() => {
       const viewerId = cleanText(store.session.get('viewerId', ''));
       if (!/^\d{1,32}$/.test(viewerId)) return skip('Twitch account ID not known yet');
       detailsAttempts.set(key, at);
-      const asked = context();
+      const asked = context(), arrival = arrivals;
       let detailed = null, errorCount = 0;
       try {
         const ask = [{ op: 'dropCampaignDetails', variables: { dropID: String(campaign.id), channelLogin: viewerId } }];
         const [row] = await twitch.request(ask);
+        if (arrival !== arrivals) return false;
         if (sameContext(asked)) {
           if (integrityDenied(row)) channelDiscovery.add(key);
           else channelDiscovery.delete(key);
@@ -12231,9 +12255,19 @@ const ExtraPotionsCore = (() => {
       return found;
     }
 
+    // The open stream is taken for the next reward as if the tab had just arrived there. What told that the channel counts is
+    // dropped or asked for again (Twitch's answers about it, the campaigns' channel lists, the channels of quests), an answer
+    // still on its way is not used (`arrivals`), and polls that failed before do not delay the next ones.
+    function forgetChannel() {
+      sessionNote = null; sessionDrop = null; available = [];
+      for (const read of [details, detailsMisses, detailsAttempts, channelDiscovery]) read.clear();
+      // The minutes it has stay, the channels it names do not: Twitch's next inventory may fail, and its campaign list not.
+      inventory = inventory.map(({ allow, ...campaign }) => campaign);
+      dashboardAt = 0; dashboardBlockedUntil = 0; rewardLiveAt = 0; errorStreak = 0; arrivals += 1;
+    }
     // The reward session and supported campaigns on the current channel; the controller gets them as evidence.
     async function loadSession(channel, channelId, at, streamLive = null, liveAt = at) {
-      const selected = target();
+      const selected = target(), arrival = arrivals;
       const note = { at, channel, responseStatus: null, identityLevel: 'none', dropId: null, campaignKey: null, minutes: null, error: null };
       sessionDrop = null; available = [];
       try {
@@ -12241,6 +12275,7 @@ const ExtraPotionsCore = (() => {
         if (channelId) requests.push({ op: 'availableDrops', variables: { channelID: channelId } });
         const asked = context();
         const rows = await twitch.request(requests);
+        if (arrival !== arrivals) return;
         if (!sameContext(asked)) { note.responseStatus = 'stale'; sessionNote = note; return; }
         available = channelId ? parseAvailableCampaigns(rows[1]) : [];
         if (available.length) claims?.nativeEvidence(null, available);
@@ -12251,7 +12286,10 @@ const ExtraPotionsCore = (() => {
         note.campaignKey = sessionDrop?.campaignKey || null;
         note.minutes = sessionDrop?.currentMinutes ?? null;
         note.identityLevel = sessionDrop && selected ? sessionIdentity(sessionDrop, selected).level : 'none';
-      } catch (error) { note.error = cleanText(error?.message || error); note.responseStatus = 'error'; }
+      } catch (error) {
+        if (arrival !== arrivals) return;
+        note.error = cleanText(error?.message || error); note.responseStatus = 'error';
+      }
       sessionNote = note;
       controller()?.observe({ channel, available, session: sessionDrop, live: streamLive, liveAt });
     }
@@ -12270,7 +12308,7 @@ const ExtraPotionsCore = (() => {
     const context = () => ({ account: cleanText(store.login?.() || cookie('login')).toLowerCase(), path: page.path() });
     const sameContext = asked => { const current = context(); return current.account === asked.account && current.path === asked.path; };
     async function poll(reason = 'heartbeat') {
-      const at = now();
+      const at = now(), arrival = arrivals;
       lastPollAt = at;
       if (!cookie('auth-token')) { lastError = 'Not logged in'; onChange('status', 'Waiting for Twitch login…'); return false; }
       const channel = page.login();
@@ -12281,7 +12319,7 @@ const ExtraPotionsCore = (() => {
       try {
         const asked = context(), bare = !pageToken();
         const rows = await twitch.request(requests, { allowInventoryFailure: true });
-        if (!sameContext(asked)) { log('poll', 'Late Drop state ignored after an account or page change', { reason }); return false; }
+        if (arrival !== arrivals || !sameContext(asked)) { log('poll', 'Late Drop state ignored after an account, page or reward change', { reason }); return false; }
         let index = 0;
         acceptInventory(rows[index++], at);
         if (dashboard) {
@@ -12313,6 +12351,7 @@ const ExtraPotionsCore = (() => {
         onChange('data');
         return true;
       } catch (error) {
+        if (arrival !== arrivals) return false;
         if (error?.inventoryRow) acceptInventory(error.inventoryRow, at);
         lastError = cleanText(error?.message || error);
         errorStreak += 1;
@@ -12342,9 +12381,14 @@ const ExtraPotionsCore = (() => {
       if (lastPollAt && at - lastPollAt < POLL_URGENT_GAP_MS) return false;
       const circuit = twitch.snapshot?.()?.network;
       if (circuit?.open) { nextPollAt = Math.max(nextPollAt, circuit.openUntil || 0); onChange('status', `Network pause · ${circuit.reason || 'Protection active'}`); return false; }
+      const arrival = arrivals;
       inFlight = true;
       try { return await poll(pendingReason); }
-      finally { inFlight = false; nextPollAt = now() + interval(); pendingReason = 'heartbeat'; }
+      finally {
+        inFlight = false; nextPollAt = now() + interval(); pendingReason = 'heartbeat';
+        // The stream was kept for the next reward during this poll: the one asked for then still has to come.
+        if (arrival !== arrivals) request('routing-stream-arrival', true);
+      }
     }
 
     // Twitch's own replies seen on the page (bridge.js): the same paths as a poll, without a request of Dropper's.
@@ -12409,7 +12453,7 @@ const ExtraPotionsCore = (() => {
     }
 
     return Object.freeze({
-      campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, progressReadAt, minutesReadAt, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available,
+      campaigns: pool, inventory: () => inventory, rawInventory: () => rawInventory, progressReadAt, minutesReadAt, session: () => sessionNote, sessionDrop: () => sessionDrop, available: () => available, forgetChannel,
       channelDiscovery: key => channelDiscovery.has(key) && detailsMissed(key), detailsMissed, poll, heartbeat, request, markClaimed, interval, ingest,
       snapshot: () => ({ inventoryHealth, haveInventory, lastPollAt, nextPollAt, errorStreak, lastError, dashboardAt, details: details.size, session: sessionNote, earnedRewards: Math.max(earned.size, [...earnedItems.values()].flat().length),
         viewerId: /^\d{1,32}$/.test(cleanText(store.session.get('viewerId', ''))), twitch: twitch.snapshot?.() || null, pageData: page.data?.() || null }),
@@ -12933,7 +12977,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.17': ["A new icon: a violet drop in a metal setting, on the launcher, in the menu and in your script manager.","Built on Core 3.19.3."],
+    '4.3.18': ["When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.","Built on Core 3.19.3."],
+    '4.3.17': [],
     '4.3.16': [],
     '4.3.15': [],
     '4.3.14': [],
@@ -15693,7 +15738,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.17';
+  const APP_VERSION = '4.3.18';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -15826,7 +15871,7 @@ const ExtraPotionsCore = (() => {
     drops = createDrops({ store, twitch, campaigns, claims, campaignsPage, page, cookie: readCookie, log, controller: () => controller, onChange: changed('drops') });
     controller = createController({
       store, campaigns, page, intent, log,
-      data: { campaigns: () => drops.campaigns(), session: () => drops.session(), progressReadAt: reward => drops.progressReadAt(reward), minutesReadAt: reward => drops.minutesReadAt(reward), detailsMissed: key => drops.detailsMissed(key), channelDiscovery: key => drops.channelDiscovery(key) },
+      data: { campaigns: () => drops.campaigns(), session: () => drops.session(), progressReadAt: reward => drops.progressReadAt(reward), minutesReadAt: reward => drops.minutesReadAt(reward), detailsMissed: key => drops.detailsMissed(key), channelDiscovery: key => drops.channelDiscovery(key), forgetChannel: () => drops.forgetChannel() },
       requestPoll: (reason, urgent) => drops.request(reason, urgent),
       navigate: (url, reason, load) => { page.noteNavigation(url, reason); page.open(url, undefined, load); },
       slugFor: target => page.slugFor(target),
