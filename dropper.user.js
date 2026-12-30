@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.20
+// @version      4.3.21
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.","When Twitch's answers about a campaign come in parts, a reward is no longer taken for claimed because another reward gives the same item.","Built on Core 3.19.3."]
+// Dropper notes: ["Show Chat on the progress card brings a hidden chat back, on Twitch and Kick. While the chat is hidden, the card is one line beside the site's own chat button. Before, it could jump to the other side of the window.","In a low window the card on the chat is one line too. Before, it could cover the whole chat. On Kick's new pages it sits in the chat's title bar again.","Report a Problem tells GitHub only the product and its version; a short report goes to your clipboard. The update check is anonymous. A new page, Your Data, says what Dropper keeps and what leaves your device.","Built on Core 3.19.4."]
 
 
 // Dropper Manager Metadata
@@ -628,23 +628,39 @@ const ExtraPotionsDiagnostics = (() => {
   const entries = [], hooks = [], registrations = new Map();
   const startedAt = new Date().toISOString();
   let omitted = 0, recording = false, active = true;
+  // The names pages give to sign-in data: inside a text, as the key of a value, or beside a value they log.
+  const HEADERS = 'authorization|cookie', SIGN_IN = 'token|passw|passphrase|secret|credential|csrf|session[-_]?id(?!ent)|api[-_]?key';
+  const HEADER_TEXT = new RegExp(`((?:${HEADERS})[\\w-]{0,40})[\\\\"'\`]*\\s*[:=]\\s*[^\\n]*`, 'gi');
+  const SIGN_IN_TEXT = new RegExp(`((?:${SIGN_IN})[\\w-]{0,40})[\\\\"'\`]*\\s*[:=]\\s*(?!\\[redacted\\])(?:"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|[^\\n]*)`, 'gi');
+  const SIGN_IN_NAME = new RegExp(`${HEADERS}|${SIGN_IN}`, 'i');
   // Cut before matching: a page can log any amount of text, and every pattern below runs on it.
-  const redact = value => String(value).slice(0, 4000)
-    .replace(/https?:\/\/[^\s"<>]+/gi, '[url]')
+  const MATCHED = 4000;
+  const namesSignIn = value => typeof value === 'string' && SIGN_IN_NAME.test(value.slice(0, MATCHED));
+  const redact = value => String(value).slice(0, MATCHED)
+    .replace(/\b(?:https?|wss?|file):\/\/[^\s"<>]+/gi, '[url]')
     .replace(/[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.[a-z]{2,24}/gi, '[email]')
-    .replace(/\b(Bearer|OAuth)\s+\S+/gi, '$1 [redacted]')
-    .replace(/\b(token|password|secret|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    // What names itself sign-in data goes: a header, which can hold several values, with all that follows on its line,
+    // anything else up to the closing quote, or without quotes the same way. A stored text is cleaned again in a report.
+    .replace(HEADER_TEXT, '$1=[redacted]')
+    .replace(SIGN_IN_TEXT, '$1=[redacted]')
+    .replace(/\b(Bearer|Basic|OAuth)\s+\S+/gi, '$1 [redacted]')
     .replace(/\b\d{3}-\d{7}-\d{7}\b/g, '[order-id]')
-    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[opaque-id]')
+    .replace(/\b(?:eyJ[\w-]+(?:\.[\w-]+)+|[A-Za-z0-9_-]{40,})\b/g, '[opaque-id]')
     // Twitch's sign-in token (30 lowercase letters and digits) and 32-digit hex device IDs.
     .replace(/\b(?:[a-z0-9]{30}|[a-f0-9]{32})\b/g, '[opaque-id]')
     .slice(0, 2000);
+  // Addresses without their https: another host's, a path of the page's own, and a query or fragment by itself.
+  const withoutPaths = text => text
+    .replace(/(?<![\w:/])\/\/[^\s"'`<>]+/g, '[url]')
+    .replace(/(?<![\w/)\]])\.{0,2}\/(?!\/)[^\s"'`<>]+/g, '[path]')
+    // A relative one: two slashes or more, or a folder and a file.
+    .replace(/(?<![\w./%~+-])[\w.%~+-]+(?:(?:\/[\w.%~+-]+){2}|\/[\w.%~+-]*\.[a-z][a-z0-9]{1,4}\b)[^\s"'`<>]*/gi, '[path]')
+    .replace(/[?&#][^\s"'`<>=]{1,60}=[^\s"'`<>]*/g, '[query]');
   // Error messages quote the selectors, JSON and paths they failed on. For messages only (not every report string,
   // and not stacks below their first line): quoted text goes unless it is one identifier such as a property name,
   // page paths and runs of three or more digits go, and the message is capped at 200 characters.
-  const cleanErrorMessage = value => redact(value)
-    .replace(/(?<![\w])(["'`])((?:\\.|(?!\1)[^\\])*)\1(?![\w])/g, (match, quote, inner) => /^[A-Za-z_$][\w$]{0,40}$/.test(inner) ? match : quote + '…' + quote)
-    .replace(/(^|[\s(=:,[])\/(?!\/)[\w.~%@+-]+(?:\/[\w.~%@+-]*)*/g, '$1[path]')
+  const cleanErrorMessage = value => withoutPaths(redact(value)
+    .replace(/(?<![\w])(["'`])((?:\\.|(?!\1)[^\\])*)\1(?![\w])/g, (match, quote, inner) => /^[A-Za-z_$][\w$]{0,40}$/.test(inner) ? match : quote + '…' + quote))
     .replace(/\d{3,}/g, '#')
     .replace(/\s*\n\s*/g, ' ')
     .slice(0, 200);
@@ -664,33 +680,39 @@ const ExtraPotionsDiagnostics = (() => {
     // Frames only (Firefox, Safari): kept, unless the first line is a header in disguise ("Name: …@file:1:2").
     else if (STACK_FRAME.test(first) && first !== label && !first.startsWith(label + ':')) frames = raw.split('\n').filter(line => STACK_FRAME.test(line));
     // Any other header (a stack captured before the message changed) is not trusted: no frames.
-    return `${redact(label)}: ${cleanErrorMessage(text)}` + (frames.length ? '\n' + redact(frames.join('\n')) : '');
+    // The script's own lines lie at the address of the extension that runs it, and say where the fault is.
+    const cleaned = redact(frames.join('\n')).split('\n').map(line => /-extension:\/\//.test(line) ? line : withoutPaths(line)).join('\n');
+    return `${redact(label)}: ${cleanErrorMessage(text)}` + (frames.length ? '\n' + cleaned : '');
   };
   const RESOURCE_INITIATOR_TYPES = new Set(['audio','beacon','css','embed','fetch','font','iframe','img','link','navigation','object','ping','script','track','video','xmlhttprequest','other']);
   const resourceInitiatorType = value => {
     const type = String(value || '').trim().toLowerCase();
     return RESOURCE_INITIATOR_TYPES.has(type) ? type : 'other';
   };
-  function clean(value, depth = 0, seen = new WeakSet()) {
+  function clean(value, depth = 0, seen = new WeakSet(), text = redact, logged = false) {
     if (depth > 8) return '[depth limit]';
-    if (typeof value === 'string') return redact(value);
+    if (typeof value === 'string') return text(value);
     if (typeof value === 'bigint') return String(value);
     if (typeof value === 'function' || typeof value === 'symbol') return undefined;
     if (!value || typeof value !== 'object') return value;
     if (value instanceof Node || value === window) return undefined;
     if (seen.has(value)) return '[circular]';
     seen.add(value);
+    // In what a page logs or rejects, a value can also stand beside its name: console.log('token', value), { name: 'password', value }.
+    const cleanAll = items => {
+      const named = logged && items.some(namesSignIn);
+      return items.map(item => named && !namesSignIn(item) ? '[redacted]' : clean(item, depth + 1, seen, text, logged));
+    };
     try {
       if (value instanceof Error) return { name: redact(value.name), message: cleanErrorMessage(value.message), stack: cleanErrorStack(value.stack || '', value.message, value.name) };
-      if (Array.isArray(value)) return value.slice(0, 100).map(item => clean(item, depth + 1, seen));
-      const result = {};
-      for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value)).slice(0, 150)) {
-        if (/token|cookie|authorization|password|secret|pageText|innerHTML|outerHTML|formValue|matchText|__proto__|constructor|prototype/i.test(key)) continue;
-        if (!('value' in descriptor)) continue;
-        const item = clean(descriptor.value, depth + 1, seen);
-        const safeKey = redact(key);
-        if (item !== undefined && safeKey) result[safeKey] = item;
-      }
+      if (Array.isArray(value)) return cleanAll(value.slice(0, 100));
+      const fields = Object.entries(Object.getOwnPropertyDescriptors(value)).slice(0, 150).filter(([key, field]) => 'value' in field
+        && !namesSignIn(key) && !/pageText|innerHTML|outerHTML|formValue|matchText|__proto__|constructor|prototype/i.test(key));
+      const items = cleanAll(fields.map(([, field]) => field.value)), result = {};
+      fields.forEach(([key], index) => {
+        const safeKey = text(key);
+        if (items[index] !== undefined && safeKey) result[safeKey] = items[index];
+      });
       return result;
     } catch { return '[unavailable]'; } finally { seen.delete(value); }
   }
@@ -698,7 +720,7 @@ const ExtraPotionsDiagnostics = (() => {
     if (recording || !active) return;
     recording = true;
     try {
-      entries.push({ at: new Date().toISOString(), level, kind, values: clean(values.slice(0, 10)) });
+      entries.push({ at: new Date().toISOString(), level, kind, values: clean(values.slice(0, 10), 0, new WeakSet(), value => withoutPaths(redact(value)), /console|rejection/.test(kind)) });
       if (entries.length > LIMIT) { entries.shift(); omitted += 1; }
     } catch {} finally { recording = false; }
   }
@@ -1545,7 +1567,7 @@ function createProductLifecycle(shared) {
       core: { version: VERSION, protocol: PROTOCOL, capabilities: [...CAPABILITIES] },
       products: [...products.values()].map(({ manifest, state }) => ({ id: manifest.id, version: manifest.version, state })),
       metrics: { ...metrics, uptimeMs: Date.now() - metrics.startedAt },
-      errors: errors.map(({ source, code, message }) => ({ source, code, message }))
+      errors: errors.map(({ at, source, code, message }) => ({ at, source, code, message }))
     };
   }
 
@@ -1607,8 +1629,6 @@ const ExtraPotionsTools = (() => {
     d.addEventListener('toggle',()=>{if(d.open)refresh();});d.append(row,duration,temporary,out);refresh();return d;
   }
   const productRepositories = Object.freeze({dropper:'Dropper',ward:'WARD',thread:'THREAD'});
-  // GitHub prefills an issue from the link; longer links fail, so a large report goes by clipboard.
-  const ISSUE_URL_LIMIT=8000;
   const plain=(value,limit=200)=>String(value||'').replace(/https?:\/\/\S+/gi,'[link]').replace(/\S+@\S+/g,'[address]').replace(/\s+/g,' ').trim().slice(0,limit);
   function browserName(agent=''){
     const version=pattern=>(agent.match(pattern)||[])[1];
@@ -1616,12 +1636,13 @@ const ExtraPotionsTools = (() => {
     const os=/Windows/.test(agent)?'Windows':/Android/.test(agent)?'Android':/iPhone|iPad/.test(agent)?'iOS':/Mac OS X/.test(agent)?'macOS':/CrOS/.test(agent)?'ChromeOS':/Linux/.test(agent)?'Linux':'Unknown OS';
     return name+' · '+os;
   }
-  // The minimum a maintainer needs to triage, small enough to always fit in the issue link.
+  // The minimum a maintainer needs to triage, short enough to be read before it is sent.
   // Only settings that differ from the product's defaults are listed.
-  function issueSummary(report={},{settings,activity=[]}={}){
+  function issueSummary(report={},{settings,health={}}={}){
     const lines=[],add=(label,value)=>{if(value)lines.push(`- ${label}: ${value}`);};
     const self=report.plugin?.id;
     add('Product',[productRepositories[self]||self,report.plugin?.version].filter(Boolean).join(' ')+(report.technical?.core?.version?' · Core '+report.technical.core.version:''));
+    add('Status',[plain(health.label),plain(health.reason)].filter(Boolean).join(' - '));
     add('Other products on page',(report.plugin?.compatibility?.products||[]).filter(p=>p.id!==self&&p.status==='observed').map(p=>(productRepositories[p.id]||p.id)+' '+(p.versions||[]).join('/')).join(', '));
     const manager=report.technical?.manager;add('Userscript manager',manager?.name?plain(manager.name+' '+(manager.version||''),60):'');
     const env=report.environment||{};add('Browser',env.userAgent?browserName(env.userAgent):'');add('Site',plain(env.hostname,100));
@@ -1630,29 +1651,23 @@ const ExtraPotionsTools = (() => {
       const changed=Object.keys(settings.current).filter(key=>JSON.stringify(settings.current[key])!==JSON.stringify(settings.defaults[key])).slice(0,25);
       add('Settings changed from defaults',changed.map(key=>`${key}: ${plain(JSON.stringify(settings.current[key]),60)}`).join(', ')||'none');
     }
-    const errors=[...(report.core?.errors||[]).map(e=>[e.source,e.code,e.message].filter(Boolean).join(' ')),...(report.console?.entries||[]).filter(e=>/error|warn/.test(e.level)).map(e=>e.message||e.text||'')].filter(Boolean).slice(-5);
-    if(errors.length)lines.push('- Recent errors:',...errors.map(e=>'  - '+plain(e,200)));
-    const recent=activity.map(entry=>plain(entry,120)).filter(Boolean).slice(-5);
-    if(recent.length)lines.push('- Recent activity:',...recent.map(e=>'  - '+e));
+    // A recorded message is a list of values: texts, and errors with a name and a message.
+    const said=entry=>(entry.values||[]).map(v=>typeof v==='string'?v:v?.message?[v.name,v.message].filter(Boolean).join(': '):'').filter(Boolean).join(' ');
+    const errors=[...(report.core?.errors||[]).map(e=>[e.at,[e.source,e.code,e.message].filter(Boolean).join(' ')]),...(report.console?.entries||[]).filter(e=>/error|warn/.test(e.level)).map(e=>[e.at,said(e)])]
+      .filter(([,text])=>text).sort(([a],[b])=>new Date(a||0)-new Date(b||0)).slice(-5);
+    if(errors.length)lines.push('- Recent errors:',...errors.map(([,text])=>'  - '+plain(text,200)));
+    const recent=(Array.isArray(report.activity)?report.activity:[]).filter(e=>e?.message).slice(-5);
+    if(recent.length)lines.push('- Recent activity:',...recent.map(e=>'  - '+new Date(e.at).toLocaleTimeString()+' · '+plain(e.message,120)));
     return lines.join('\n');
   }
-  function productIssueUrl(id, version, {health,diagnostics,copied=false,summary=''}={}) {
+  // The address of GitHub's form says only the product and its version. The report is on the clipboard, so it reaches
+  // GitHub when the person has read it, pasted it and sent the form.
+  function productIssueUrl(id, version, {copied=false}={}) {
     if (!Object.hasOwn(productRepositories,id)) throw new Error('Unknown product');
     const product=productRepositories[id];
     const safeVersion=/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/.test(String(version))?String(version):'unknown';
-    // Status is the product's own plain-language health text with links and addresses removed.
-    // Diagnostics are the product's own redacted report, attached only when the person reports.
-    const status=health&&plain(health.label)?`\nStatus: ${plain(health.label)}${plain(health.reason)?' - '+plain(health.reason):''}\n`:'';
-    const template=`Product: ${product} v${safeVersion}\n${status}\nWhat happened?\n\nSteps to reproduce\n1. \n\nExpected behavior\n\nActual behavior\n\n`+(summary?`Summary (review and remove anything private before submitting)\n${summary}\n\n`:'Browser and userscript manager\n\n');
-    const link=body=>'https://github.com/ExtraPotions/'+product+'/issues/new?title='+encodeURIComponent('['+product+' '+safeVersion+'] Issue')+'&body='+encodeURIComponent(body);
-    if(diagnostics&&typeof diagnostics==='object'){
-      const review='Full diagnostics\n';
-      for(const text of [JSON.stringify(diagnostics,null,2),JSON.stringify(diagnostics)]){const url=link(template+review+'```json\n'+text+'\n```\n');if(url.length<=ISSUE_URL_LIMIT)return url;}
-      const url=link(template+review+(copied?'The full diagnostics were copied to your clipboard when you selected Report a Problem. Paste them here if asked.\n':'Select Copy diagnostics and paste the full diagnostics here if asked.\n'));
-      if(url.length<=ISSUE_URL_LIMIT||summary.length<=1500)return url;
-      return productIssueUrl(id,version,{health,diagnostics,copied,summary:summary.slice(0,1500)});
-    }
-    return link(template+'Diagnostics (optional)\nSelect Copy diagnostics, paste them here, and remove anything private.\n');
+    const body=`Product: ${product} v${safeVersion}\n\nWhat happened?\n\nSteps to reproduce\n1. \n\nExpected behavior\n\nActual behavior\n\n`+(copied?'Report\n(It is on your clipboard. Paste it here and remove what you do not want to share.)\n':'Browser and userscript manager\n\n');
+    return 'https://github.com/ExtraPotions/'+product+'/issues/new?title='+encodeURIComponent('['+product+' '+safeVersion+'] Issue')+'&body='+encodeURIComponent(body);
   }
   const productTimelines=new Map(),resettingProducts=new Set();
   const productDataResetting=id=>resettingProducts.has(id);
@@ -1660,7 +1675,7 @@ const ExtraPotionsTools = (() => {
     if (!Object.hasOwn(productRepositories,id)) throw new Error('Unknown product');
     resettingProducts.add(id);
     try {
-    const owns=key=>key.startsWith(`exp:v3:${id}:`)||legacyKeys.some(base=>key===base||key.startsWith(base+':account:'));
+    const owns=key=>key.startsWith(`exp:v3:${id}:`)||legacyKeys.some(base=>key===base||key.startsWith(base+':'));
     const known=new Set([`exp:v3:${id}:settings`,`exp:v3:${id}:update-cache`,`exp:v3:${id}:installed-version`,`exp:v3:${id}:last-version-v2`,...legacyKeys]);
     for(const storageName of ['localStorage','sessionStorage']) {
       let storage;try{storage=globalThis[storageName];}catch{throw new Error('Could not access product storage.');}if(!storage)continue;
@@ -1669,6 +1684,7 @@ const ExtraPotionsTools = (() => {
     }
     try{if(typeof GM_listValues==='function')for(const key of GM_listValues())if(owns(key))known.add(key);}catch{throw new Error('Could not list product storage.');}
     for(const key of known){if(typeof GM_deleteValue==='function')GM_deleteValue(key);else if(typeof GM_setValue==='function')GM_setValue(key,undefined);}
+    if(typeof GM_listValues==='function'&&GM_listValues().some(owns))throw new Error('Could not clear '+id+' data.');
     productTimelines.delete(id);
     return [...known];
     } catch(error){resettingProducts.delete(id);throw error;}
@@ -1725,17 +1741,16 @@ const ExtraPotionsTools = (() => {
     if(copy&&show){pair.insertBefore(show,copy);if(!pair.querySelector(':scope > [data-exp-diagnostics-label]')){const label=document.createElement('span');label.dataset.expDiagnosticsLabel='1';label.textContent='Diagnostics';pair.prepend(label);}pair.style.cssText='display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px';ExpMenuHelp.setMenuHelp(copy,'Copy a fresh diagnostic snapshot for troubleshooting. Review it for private data before sharing.');}
     const output=diagnostics.querySelector?.('pre');if(output)output.style.cssText+=';max-height:240px;overflow:auto';
     const health=()=>({label:timeline.querySelector?.('[data-exp-health-state]')?.textContent||'',reason:timeline.querySelector?.('[data-exp-health-reason]')?.textContent||''});
-    // Each report takes a fresh diagnostics report, copies it, and attaches it to the issue when it fits.
+    // Each press makes a fresh report and copies its short form.
     const report=wide(button('Report a Problem',async()=>{
       if(report.disabled)return;report.disabled=true;
-      let data=null,copied=false;
-      try{const source=typeof ExtraPotionsDiagnostics==='object'?ExtraPotionsDiagnostics.reportSource?.(diagnostics):null;if(source)data=await source();}catch{}
-      if(data){try{await navigator.clipboard.writeText(JSON.stringify(data,null,2));copied=true;}catch{}}
-      let summary='';
-      if(data){try{let settings=null;try{settings=issueSettings?.()||null;}catch{}
-        const reason=health().reason.trim(),activity=[...(timeline.querySelectorAll?.('p')||[])].map(p=>p.textContent.trim()).filter(text=>text&&text!==reason).slice(-5);
-        summary=issueSummary(data,{settings,activity});}catch{}}
-      try{const link=document.createElement('a');link.href=productIssueUrl(id,version,{health:health(),diagnostics:data,copied,summary});link.target='_blank';link.rel='noopener noreferrer';link.click();}
+      let copied=false;
+      try{let data=await ExtraPotionsDiagnostics.reportSource(diagnostics)();
+        // A product may keep its own report to its own facts; this one also needs versions, browser and script manager.
+        if(!data.plugin)data=ExtraPotionsCore.createDiagnosticsReport(id,data);
+        let settings=null;try{settings=issueSettings?.()||null;}catch{}
+        await navigator.clipboard.writeText(issueSummary(data,{settings,health:health()}));copied=true;}catch{}
+      try{const link=document.createElement('a');link.href=productIssueUrl(id,version,{copied});link.target='_blank';link.rel='noopener noreferrer';link.click();}
       finally{report.disabled=false;}
     }));
     report.dataset.expSystemReport='1';
@@ -2721,7 +2736,7 @@ const ExpLauncherFlyout = (() => {
 // exp-core owns shared UI, launcher, diagnostics, update, and coordination behavior.
 const ExtraPotionsCore = (() => {
   'use strict';
-  const version = '3.19.3';
+  const version = '3.19.4';
   const sourceVersion = version; // Backward-compatible alias for Core's own foundation version.
   const SUPPORT_URL = 'https://ko-fi.com/expdare';
   const protocol = 'exp-core-coordination-v1';
@@ -5242,6 +5257,8 @@ const ExtraPotionsCore = (() => {
         GM_xmlhttpRequest({
           method:'GET',
           url:ENDPOINT,
+          // Without the browser's GitHub cookies: the check is nobody's in particular.
+          anonymous:true,
           timeout:10000,
           headers:{ Accept:'application/vnd.github+json', 'Cache-Control':'no-cache', Pragma:'no-cache' },
           onload(response) {
@@ -13003,7 +13020,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.20': ["The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.","When Twitch's answers about a campaign come in parts, a reward is no longer taken for claimed because another reward gives the same item.","Built on Core 3.19.3."],
+    '4.3.21': ["Show Chat on the progress card brings a hidden chat back, on Twitch and Kick. While the chat is hidden, the card is one line beside the site's own chat button. Before, it could jump to the other side of the window.","In a low window the card on the chat is one line too. Before, it could cover the whole chat. On Kick's new pages it sits in the chat's title bar again.","Report a Problem tells GitHub only the product and its version; a short report goes to your clipboard. The update check is anonymous. A new page, Your Data, says what Dropper keeps and what leaves your device.","Built on Core 3.19.4."],
+    '4.3.20': [],
     '4.3.19': [],
     '4.3.18': [],
     '4.3.17': [],
@@ -13047,18 +13065,27 @@ const ExtraPotionsCore = (() => {
   const UPDATE_NOTICE_TURN = 'dropper:update';
   const SKIP_STREAMER_ARM_MS = 3000;
   const SKIP_STREAMER_ARM_TICK_MS = 250;
+  // A one-line card: its 41px front and two borders.
+  const CARD_LINE = 43;
   const TWITCH_LOGIN_URL = 'https://www.twitch.tv/login';
   const TWITCH_CONNECTIONS_URL = 'https://www.twitch.tv/settings/connections';
+  // The arrow beside the chat hides it and brings it back. "Hide Chat" in the chat settings takes only the messages out
+  // and leaves Twitch's own Show Chat button in their place.
   const TWITCH_CHAT_TOGGLE = '[data-a-target="right-column__toggle-collapse-btn"]';
+  const TWITCH_CHAT_SHOW = `[data-a-target="show-chat-button"],.right-column--collapsed ${TWITCH_CHAT_TOGGLE}`;
   const TWITCH_KEEP_CLEAR = TWITCH_CHAT_TOGGLE + ',[data-a-target="player-controls"],.player-controls,#live-channel-stream-information,[data-a-target="stream-info-card-component"],.channel-info-content';
   // Where the card docks and which controls apply on each site. Twitch keeps everything; another site (Kick) names
   // its own chat slots and leaves out what only Twitch has: stream switching, claiming, Twitch's page theme.
   const TWITCH_SITE = Object.freeze({
     id: 'twitch', name: 'Twitch', twitchControls: true,
-    chatToggle: TWITCH_CHAT_TOGGLE, keepClear: TWITCH_KEEP_CLEAR,
+    chatShow: TWITCH_CHAT_SHOW, chatHide: TWITCH_CHAT_TOGGLE, keepClear: TWITCH_KEEP_CLEAR,
+    // What shares the row with the arrow of a hidden chat: the LIVE badge, and the player's buttons in a low window.
+    besideChat: '.top-bar--pointer-enabled,.player-controls button',
+    // Its size tells when what is in that row has moved.
+    stage: '.video-player',
     // Twitch's own menus while they are open: the avatar menu, notifications. Tooltips have a layer of their own.
     menuLayer: '.tw-dialog-layer', menus: '.tw-dialog-layer [role="dialog"]>*',
-    chatContent: '.stream-chat .chat-room__content', chatTitle: '.stream-chat .stream-chat-header', stripHeader: '.stream-chat-header',
+    chatColumn: '.stream-chat', chatContent: '.stream-chat .chat-room__content', chatTitle: '.stream-chat .stream-chat-header', stripHeader: '.stream-chat-header',
     chatTargets: '.stream-chat,.stream-chat-header,.chat-room__content,button[aria-label="Previous leaderboard set"],button[aria-label="Expand Top Gifters Leaderboard"],[data-testid="leaderboard-top-three-entry"]',
     loginUrl: TWITCH_LOGIN_URL,
   });
@@ -14142,7 +14169,7 @@ const ExtraPotionsCore = (() => {
       chromeResizeObserver.observe(ui.dock);
       chromeResizeObserver.observe(shadow.querySelector(".badge-row"));
       chromeResizeObserver.observe(shadow.getElementById("tdh-drop-card"));
-      const chatTargets=site.chatTargets;
+      const chatTargets=site.chatTargets+','+site.chatHide;
       // A site fills its menu, moves it into place and fades it after its layer was added to the page.
       const siteMenuObserver = new MutationObserver(stepBackFromSiteMenu);
       const watchMenuLayers = nodes => {
@@ -14165,6 +14192,8 @@ const ExtraPotionsCore = (() => {
       chatObserver.observe(document.documentElement, {childList:true, subtree:true});
       ui.chatResizeObserver = new ResizeObserver(() => requestAnimationFrame(layoutChrome));
       addEventListener('pagehide', restoreChatProgressSlot);
+      // Kick's chat button scrolls with the page, and the card beside it goes along.
+      addEventListener('scroll', event => { if (ui.besideChat && event.target.contains(ui.besideChat)) requestAnimationFrame(layoutChrome); }, {capture:true, passive:true});
       const updateNotice = shadow.getElementById("tdh-update-notice");
       updateNotice?.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();hideUpdateNotice();}});
       // The card's auto-hide waits while the pointer or focus is inside it (Core's notice rule).
@@ -14213,9 +14242,22 @@ const ExtraPotionsCore = (() => {
       shadow.getElementById('tdh-card-menu')?.addEventListener('click',()=>setRailOpen(!railOpen,true));
       // The one-line card's Menu shows only while the menu is closed, so it only opens.
       shadow.getElementById('tdh-strip-menu')?.addEventListener('click',()=>setRailOpen(true,true));
-      // The card covers the Stream Chat title bar, so it carries Twitch's collapse-chat button for it.
-      const hideChat=()=>{if(railOpen)setRailOpen(false);const toggle=visibleChatToggle();restoreChatProgressSlot();toggle?.click();requestAnimationFrame(layoutChrome);};
-      for(const id of ['tdh-chat-hide','tdh-chat-collapse'])shadow.getElementById(id)?.addEventListener('click',hideChat);
+      const pressChatButton=()=>{
+        if(railOpen)setRailOpen(false);
+        const {node,label}=siteChatButton(),kind=button=>button?.dataset.aTarget,until=performance.now()+2000;
+        // Hidden in both of Twitch's ways, the chat needs both of its buttons. The second one comes into the window with
+        // the chat, on a slow site not at once.
+        const second=label==='Show Chat'&&[...document.querySelectorAll(site.chatShow)].map(kind).find(name=>name!==kind(node));
+        node?.click();
+        const follow=()=>{
+          const next=siteChatButton();
+          if(second&&next.label===label&&kind(next.node)===second)next.node.click();
+          else if(second&&performance.now()<until)requestAnimationFrame(follow);
+          layoutChrome();
+        };
+        requestAnimationFrame(follow);
+      };
+      for(const id of ['tdh-chat-hide','tdh-chat-collapse'])shadow.getElementById(id)?.addEventListener('click',pressChatButton);
       bindDropperControls();
       
       renderSwitches();
@@ -14326,7 +14368,9 @@ const ExtraPotionsCore = (() => {
         const siteTheme=ExtraPotionsCore.createSiteColorControl({value:settings.siteColors,onChange:siteColors=>{settings.siteColors=siteColors;saveSettings();applySiteColors();}});
         siteTheme.dataset.dropperSiteColors='1';appearance.querySelector('[data-dropper-menu-preferences]')?.after(menu,siteTheme);
       }
-      const system=ExtraPotionsCore.createProductSystem({id:'dropper',version:APP_VERSION,timeline,diagnostics,onReset:resetAllDropperData,notify:setStatus,layout:'grouped',issueSettings:()=>({current:settings,defaults:DEFAULTS})});
+      // The short report is meant for a public issue, so it only counts the channels.
+      const counted=all=>({...all,protectedChannels:all.protectedChannels.length,excludedChannels:all.excludedChannels.length});
+      const system=ExtraPotionsCore.createProductSystem({id:'dropper',version:APP_VERSION,timeline,diagnostics,onReset:resetAllDropperData,notify:setStatus,layout:'grouped',issueSettings:()=>({current:counted(store.settings()),defaults:counted(DEFAULTS)})});
       target.replaceChildren(system);
     }
 
@@ -14350,6 +14394,7 @@ const ExtraPotionsCore = (() => {
       const badgeRow = ui.shadow.querySelector(".badge-row");
       const progressStack = ui.shadow.querySelector(".progress-stack");
       const progressCard = ui.shadow.getElementById("tdh-drop-card");
+      if (progressCard) syncChatButton(progressCard);
       const pageCardShown = progressCard?.dataset.presentation === "page-card";
       // exp-core owns launcher coordinates. As a flyout tile (or alone in a site slot) the launcher is 40px and
       // sits exactly where Core places it.
@@ -14427,9 +14472,10 @@ const ExtraPotionsCore = (() => {
         // Open, the card widens to the menu's width (its right edge stays put) so card and drawers line up.
         const cardWidth=railOpen?menuPanelWidth:ExtraPotionsCore.menuSizeTokens().cardWidth;
         progressCard.style.setProperty('width',cardWidth+'px','important');progressCard.style.setProperty('max-width','calc(100vw - 24px)','important');
+        ui.besideChat=null;
         if(!positionChatProgressCard()){
           progressCard.style.setProperty('width',cardWidth+'px','important');progressCard.style.setProperty('max-width','calc(100vw - 24px)','important');
-          ExtraPotionsCore.placeNotice(ui.host,progressCard);updateProgressCardAside();
+          if(!placeCardBesideChatButton(progressCard)){ExtraPotionsCore.placeNotice(ui.host,progressCard);updateProgressCardAside();}
         }
       } else updateProgressCardAside();
       positionProgressStrip();
@@ -14682,14 +14728,44 @@ const ExtraPotionsCore = (() => {
       ui.chatProgressSlot=null;
     }
 
-    function visibleChatToggle() {
-      return [...document.querySelectorAll(site.chatToggle)].find(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden') || document.querySelector(site.chatToggle);
+    // The card covers the chat's title bar and the site's button beside it, so it carries that button, also while the
+    // chat is hidden: the one that brings it back if there is one, else the one that hides it. On the page of an offline
+    // channel Twitch moves its chat out of the window, button and all: then there is none.
+    function siteChatButton() {
+      const inWindow = node => {
+        const box = node?.getBoundingClientRect(), middle = box && (box.left + box.right) / 2;
+        return Boolean(box?.width) && middle > 0 && middle < innerWidth;
+      };
+      const show = [...document.querySelectorAll(site.chatShow)].find(inWindow);
+      const hide = inWindow(document.querySelector(site.chatColumn)) &&
+        [...document.querySelectorAll(site.chatHide)].find(node => node.getClientRects().length);
+      return { node: show || hide || null, label: show ? 'Show Chat' : 'Hide Chat' };
+    }
+
+    function syncChatButton(card) {
+      const { node, label } = siteChatButton(), words = ui.shadow.getElementById('tdh-chat-hide');
+      if (node) card.dataset.chatToggle = '1'; else delete card.dataset.chatToggle;
+      if (words.textContent === label) return;
+      words.textContent = label;
+      // Kick slides its chat for a third of a second.
+      clearTimeout(ui.chatTurns);
+      ui.chatTurns = setTimeout(() => { ui.chatTurns = 0; layoutChrome(); }, 500);
+      ui.shadow.getElementById('tdh-chat-collapse').setAttribute('aria-label', label);
+    }
+
+    function watchSize(name,node) {
+      if(ui[name]===node)return;
+      if(ui[name])ui.chatResizeObserver?.unobserve(ui[name]);
+      if(node)ui.chatResizeObserver?.observe(node);
+      ui[name]=node;
     }
 
     function positionChatProgressCard() {
       const card=ui?.shadow.getElementById('tdh-drop-card');
       if(!card||card.dataset.progressPlacement==='menu')return false;
-      const content=document.querySelector(site.chatContent);
+      const column=document.querySelector(site.chatColumn),content=document.querySelector(site.chatContent);
+      // The site hides its chat and brings it back without adding or removing anything: the size tells.
+      watchSize('chatColumn',column);
       // The card takes the place of the Stream Chat title bar (user, 2026-11-13); without one, the top gifters strip.
       const title=document.querySelector(site.chatTitle);
       const titleBox=title?.getBoundingClientRect();
@@ -14697,18 +14773,26 @@ const ExtraPotionsCore = (() => {
       let panel=leaderboard;
       while(panel && panel.parentElement!==content)panel=panel.parentElement;
       if(title&&titleBox?.height>0&&titleBox.width>=160&&getComputedStyle(title).display!=='none')panel=title;
-      if(panel===title&&title?.querySelector(site.chatToggle))card.dataset.chatToggle='1';else delete card.dataset.chatToggle;
       const box=panel?.getBoundingClientRect();
-      // Twitch's slot can extend a fractional pixel past the layout viewport at zoomed sizes.
-      const left=box?Math.max(0,box.left):0,right=box?Math.min(innerWidth,box.right):0;
+      // Twitch's slot can extend a fractional pixel past the layout viewport at zoomed sizes. Kick slides its chat in and
+      // out of the window, and the card goes along, from outside the window when the chat comes back.
+      const comes=ui.chatTurns&&siteChatButton().label==='Hide Chat';
+      const slides=!site.twitchControls&&box&&box.right>innerWidth+4&&(box.left<innerWidth||comes);
+      const left=box?Math.max(0,box.left):0,right=box?slides?box.right:Math.min(innerWidth,box.right):0;
+      const chatStyle=box&&getComputedStyle(content||column);
       const available=box && right-left>=160 && box.height>0 && box.top>=0 && box.bottom<=innerHeight &&
-        getComputedStyle(content).visibility!=='hidden' && getComputedStyle(content).display!=='none';
+        (slides&&comes || chatStyle.visibility!=='hidden' && chatStyle.display!=='none');
       if(ui.chatProgressSlot?.node!==panel || !available || card.dataset.collapsed==='true')restoreChatProgressSlot();
       delete card.dataset.chatDocked;
-      if(!available){delete card.dataset.chatToggle;return false;}
+      if(!available)return false;
       card.dataset.chatDocked='true';
       card.style.setProperty('width',(right-left)+'px','important');
       card.style.setProperty('max-width','100vw','important');
+      // A low chat keeps its room: the card on it is one line, until the menu opens.
+      if(!railOpen && card.offsetHeight*3>Math.min(innerHeight,column.getBoundingClientRect().bottom)-box.top)card.classList.remove('is-expanded');
+      // Without a place in the site's top bar the launchers are tabs on the window's edge: the card ends before them.
+      const tabs=slides?[]:launcherBoxes().filter(tab=>tab.left>left&&tab.left<right&&tab.top<box.top+card.offsetHeight&&tab.bottom>box.top);
+      if(tabs.length)card.style.setProperty('width',(Math.min(...tabs.map(tab=>tab.left))-4-left)+'px','important');
       if(card.dataset.collapsed!=='true' && box.top+card.offsetHeight>innerHeight-8) {
         restoreChatProgressSlot();delete card.dataset.chatDocked;return false;
       }
@@ -14716,7 +14800,9 @@ const ExtraPotionsCore = (() => {
       if(card.dataset.collapsed!=='true' && !ui.chatProgressSlot) {
         const properties=['height','min-height','max-height','visibility','overflow','flex-shrink'];
         ui.chatProgressSlot={node:panel,styles:properties.map(p=>[p,panel.style.getPropertyValue(p),panel.style.getPropertyPriority(p)]),attributes:['inert','aria-hidden'].map(n=>[n,panel.getAttribute(n)])};
-        panel.setAttribute('inert','');panel.setAttribute('aria-hidden','true');
+        // Not inert on Kick, which hides the whole box while everything in it is: the card would flicker. Hidden is enough.
+        if(site.twitchControls)panel.setAttribute('inert','');
+        panel.setAttribute('aria-hidden','true');
         ui.chatResizeObserver?.observe(panel);
       }
       card.style.setProperty('left',left+'px','important');
@@ -14728,6 +14814,34 @@ const ExtraPotionsCore = (() => {
           if(panel.style.getPropertyValue(property)!==value)panel.style.setProperty(property,value,'important');
         }
       }
+      return true;
+    }
+
+    // With the chat hidden the card is one line in a row with the site's own button that brings the chat back: on its right
+    // where the menu fits, else on its left (user, 2026-12-29). The menu unfolds from it. Neither goes over that button or
+    // a launcher tab on the window's edge. Without room in the row the card has its old place.
+    function placeCardBesideChatButton(card) {
+      const {node,label}=siteChatButton();
+      if(!node||label!=='Show Chat')return false;
+      ui.besideChat=node;
+      if(!railOpen)card.classList.remove('is-expanded');
+      // Twitch moves its player's buttons a moment after the window has changed, and Kick its button with the sidebar.
+      watchSize('stage',document.querySelector(site.stage));
+      const box=node.getBoundingClientRect(),over=document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2);
+      if(!over||site.topBar&&over.closest(site.topBar))return false;
+      const {cardWidth,width}=ExtraPotionsCore.menuSizeTokens();
+      let top=Math.round((box.top+box.bottom-CARD_LINE)/2),end=box.left-8;
+      const parts=site.besideChat?visibleBoxes([...document.querySelectorAll(site.besideChat)]).filter(r=>r.top<top+CARD_LINE&&r.bottom>top):[];
+      for(const r of parts.sort((a,b)=>b.left-a.left))if(r.left<end+8&&r.right>end-cardWidth)end=r.left-8;
+      const tabs=launcherBoxes().filter(tab=>tab.right>=innerWidth-1);
+      const start=box.right+8,after=Math.min(innerWidth,...tabs.map(tab=>tab.left))-8-start,before=end-8;
+      const onRight=after>=width||before<cardWidth,room=onRight?after:before;
+      if(room<cardWidth)return false;
+      const wide=Math.min(card.offsetWidth,room);
+      card.style.setProperty('width',wide+'px','important');
+      // The open menu needs room below the card.
+      if(railOpen)top=Math.max(8,Math.min(top,innerHeight-168-card.offsetHeight));
+      for(const [property,value] of [['left',(onRight?start:end-wide)+'px'],['top',top+'px'],['right','auto'],['bottom','auto']])card.style.setProperty(property,value,'important');
       return true;
     }
 
@@ -14758,6 +14872,18 @@ const ExtraPotionsCore = (() => {
       }
     }
 
+    function visibleBoxes(nodes) {
+      return nodes.filter(node => {
+        const style = getComputedStyle(node);
+        return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0;
+      }).map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
+    }
+
+    function launcherBoxes() {
+      return visibleBoxes([...document.querySelectorAll('[data-exp-product-launcher="1"]')]
+        .map(host => host.shadowRoot?.querySelector('[data-exp-part="launcher"],.launcher')).filter(Boolean));
+    }
+
     function updateProgressCardAside() {
       const card = ui?.shadow.getElementById("tdh-drop-card");
       if (!card) return;
@@ -14765,13 +14891,7 @@ const ExtraPotionsCore = (() => {
       if (!['page-card','compact-card'].includes(card.dataset.presentation)) return;
       const box = card.getBoundingClientRect();
       if (!box.width || !box.height) return;
-      const launcherNodes = [...document.querySelectorAll('[data-exp-product-launcher="1"]')]
-        .map(host => host.shadowRoot?.querySelector('[data-exp-part="launcher"],.launcher')).filter(Boolean);
-      const visibleBoxes = nodes => nodes.filter(node => {
-        const style = getComputedStyle(node);
-        return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0;
-      }).map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
-      const launchers = visibleBoxes(launcherNodes);
+      const launchers = launcherBoxes();
       const obstacles = [...visibleBoxes([...document.querySelectorAll(site.keepClear)]), ...launchers];
       const overlap = (left, top, boxes = obstacles) => boxes.reduce((area, r) => area + Math.max(0, Math.min(left + box.width, r.right) - Math.max(left, r.left)) * Math.max(0, Math.min(top + box.height, r.bottom) - Math.max(top, r.top)), 0);
       if (!overlap(box.left, box.top)) return;
@@ -15802,7 +15922,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.20';
+  const APP_VERSION = '4.3.21';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -16123,13 +16243,18 @@ const ExtraPotionsCore = (() => {
   const KICK_REQUEST_MS = 15 * 1000;
   // First path segments that are Kick's own pages, not channels.
   const KICK_RESERVED = new Set(['', 'drops', 'browse', 'following', 'categories', 'category', 'search', 'events', 'settings', 'dashboard', 'subscriptions', 'video', 'videos', 'clips', 'clip', 'login', 'signup', 'kicks', 'messages', 'notifications', 'support', 'about', 'creator', 'terms-of-service', 'privacy-policy', 'community-guidelines', 'dmca-policy', 'api', 'collectibles']);
-  const KICK_CHAT_HEADER = '#channel-chatroom > .contents > div:first-child';
+  // The title row of Kick's chat: a row in a card of its own since December 2026, the first bar of the chat before.
+  const KICK_CHAT_HEADER = '#channel-chatroom :is([data-island="true"]>[data-header="true"],#channel-chatroom>.contents>div:first-child)';
+  const KICK_CHAT_HIDE = `${KICK_CHAT_HEADER}>div:first-child>button`;
+  const KICK_TOP_BAR = 'header:has(nav[data-header-scroll-nav]),nav:has(input[data-testid="search"])';
   const KICK_SITE_BASE = Object.freeze({
     id: 'kick', name: 'Kick', twitchControls: false,
-    chatToggle: `${KICK_CHAT_HEADER} > div:first-child > button`,
-    keepClear: `${KICK_CHAT_HEADER} > div:first-child > button,#injected-channel-player [class*="controls"],nav:has(input[data-testid="search"])`,
+    chatShow: '#chat-expand-button', chatHide: KICK_CHAT_HIDE,
+    // Kick's page, its Chat button included, scrolls away under the top bar.
+    topBar: KICK_TOP_BAR,
+    keepClear: `${KICK_CHAT_HIDE},#injected-channel-player [data-controls-bar],${KICK_TOP_BAR}`, stage: 'main',
     menuLayer: '[data-radix-popper-content-wrapper]', menus: '[data-radix-popper-content-wrapper]>:is([role="dialog"],[role="menu"],[role="listbox"])',
-    chatContent: '#channel-chatroom', chatTitle: KICK_CHAT_HEADER, stripHeader: KICK_CHAT_HEADER,
+    chatColumn: '#channel-chatroom', chatContent: '#channel-chatroom', chatTitle: KICK_CHAT_HEADER, stripHeader: KICK_CHAT_HEADER,
     chatTargets: '#channel-chatroom,#channel-chatroom > .contents',
     loginUrl: 'https://kick.com/login',
   });

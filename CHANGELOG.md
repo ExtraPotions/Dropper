@@ -1,3 +1,10 @@
+## 4.3.21 — 2026-12-30
+
+- Show Chat on the progress card brings a hidden chat back, on Twitch and Kick. While the chat is hidden, the card is one line beside the site's own chat button. Before, it could jump to the other side of the window.
+- In a low window the card on the chat is one line too. Before, it could cover the whole chat. On Kick's new pages it sits in the chat's title bar again.
+- Report a Problem tells GitHub only the product and its version; a short report goes to your clipboard. The update check is anonymous. A new page, Your Data, says what Dropper keeps and what leaves your device.
+- Built on Core 3.19.4.
+
 ## 4.3.20 — 2026-12-29
 
 - The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.
