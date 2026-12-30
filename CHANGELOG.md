@@ -1,3 +1,9 @@
+## 4.3.20 — 2026-12-29
+
+- The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.
+- When Twitch's answers about a campaign come in parts, a reward is no longer taken for claimed because another reward gives the same item.
+- Built on Core 3.19.3.
+
 ## 4.3.19 — 2026-12-29
 
 - When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.

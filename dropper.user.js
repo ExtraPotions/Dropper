@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.19
+// @version      4.3.20
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.","A claim that reached Twitch although its answer was lost now shows as claimed in Claim History.","When a campaign gives the same item for several rewards, each of them is earned. Before, the campaign was left once the first one was claimed.","Built on Core 3.19.3."]
+// Dropper notes: ["The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.","When Twitch's answers about a campaign come in parts, a reward is no longer taken for claimed because another reward gives the same item.","Built on Core 3.19.3."]
 
 
 // Dropper Manager Metadata
@@ -11414,10 +11414,10 @@ const ExtraPotionsCore = (() => {
     function nativeRewardClaimEvidence(inventory = null, campaigns = []) {
       const storageKey = 'dropper-native-earned-rewards-v1';
       const saved = readSession(storageKey, { claims: [], groups: [] });
-      const claims = new Set(Array.isArray(saved?.claims) ? saved.claims : []);
-      const groups = new Map((Array.isArray(saved?.groups) ? saved.groups : []).map(group => [group.key, group]));
+      const claims = new Set(listOf(saved?.claims));
+      const groups = new Map(listOf(saved?.groups).filter(group => Array.isArray(group?.rewardIds)).map(group => [group.key, group]));
       // Which rewards of a campaign give an item, gathered from every reply: `campaign:item` to reward IDs.
-      const givers = new Map(Array.isArray(saved?.givers) ? saved.givers : []);
+      const givers = new Map(listOf(saved?.givers).filter(entry => Array.isArray(entry?.[1])));
       let changed = false;
       for (const edge of Array.isArray(inventory?.earnedDropRewards?.edges) ? inventory.earnedDropRewards.edges : []) {
         const reward = edge?.node;
@@ -11460,8 +11460,11 @@ const ExtraPotionsCore = (() => {
       // Twitch's list of earned rewards names the item, not the reward. It proves a reward claimed when all its items were
       // claimed and one of them comes from this reward alone, as far as Twitch's replies have said. (Groups kept from before
       // `givers` count against each other, but prove nothing until a reply names their items again.)
-      const alone = (group, id) => givers.get(group.campaignId + ':' + id)?.length === 1 &&
-        !state.groups.some(other => other.campaignId === group.campaignId && other.id !== group.id && other.rewardIds.includes(id));
+      const alone = (group, id) => {
+        const known = givers.get(group.campaignId + ':' + id);
+        return known?.length === 1 && known[0] === group.id &&
+          !state.groups.some(other => other.campaignId === group.campaignId && other.id !== group.id && other.rewardIds.includes(id));
+      };
       const claimedGroups = new Set(state.groups.filter(group => group.claimableOnce && group.rewardIds.length &&
         group.rewardIds.every(id => retainedClaims.has(group.campaignId + ':' + id)) && group.rewardIds.some(id => alone(group, id))).map(group => group.key));
       return { ...state, claimedGroups };
@@ -12167,7 +12170,8 @@ const ExtraPotionsCore = (() => {
     }
 
     // Inventory: open campaigns become the live progress source; an ended one is remembered as ended.
-    function acceptInventory(row, at) {
+    // `named`: the campaigns that arrived together with it.
+    function acceptInventory(row, at, named = []) {
       const result = inventoryResponseState(row);
       inventoryHealth = { valid: result.valid, status: result.status, at, lastValidAt: result.valid ? at : inventoryHealth.lastValidAt };
       if (!result.valid) return null;
@@ -12181,8 +12185,8 @@ const ExtraPotionsCore = (() => {
         earnedItems = new Map();
         for (const { key, item, status } of nodes) if (key && item) earnedItems.set(key, [...(earnedItems.get(key) || []), { item, status }]);
       }
-      // With the rewards other replies named: an item two of them give proves neither claimed.
-      claims?.nativeEvidence(row?.data?.currentUser?.inventory, mergeCampaigns(campaigns.catalog(), [...details.values()], result.campaigns));
+      // With the rewards other replies named, each reply by itself: an item two of them give proves neither claimed.
+      claims?.nativeEvidence(row?.data?.currentUser?.inventory, [...campaigns.catalog(), ...details.values(), ...named, ...result.campaigns]);
       inProgressKeys = new Set(result.campaigns.map(campaignKey).filter(Boolean));
       rawInventory = result.campaigns; rawInventoryAt = at;
       inventory = result.campaigns.filter(campaign => {
@@ -12343,7 +12347,7 @@ const ExtraPotionsCore = (() => {
         const rows = await twitch.request(requests, { allowInventoryFailure: true });
         if (arrival !== arrivals || !sameContext(asked)) { log('poll', 'Late Drop state ignored after an account, page or reward change', { reason }); return false; }
         let index = 0;
-        acceptInventory(rows[index++], at);
+        acceptInventory(rows[index++], at, listOf(dashboard && rows[index]?.data?.currentUser?.dropCampaigns));
         if (dashboard) {
           const row = rows[index++];
           acceptRewardCampaigns(row?.data?.rewardCampaignsAvailableToUser, errorFree(row));
@@ -12442,7 +12446,7 @@ const ExtraPotionsCore = (() => {
         if (Array.isArray(list)) channelCampaigns = list;
       });
       if (!inventoryRow && !dashboard && !sessionRow && !channelCampaigns && !streamInfoSeen && !detailed.length && !rewards) return false;
-      if (inventoryRow) acceptInventory(inventoryRow, at);
+      if (inventoryRow) acceptInventory(inventoryRow, at, [...detailed, ...listOf(channelCampaigns), ...listOf(dashboard)]);
       if (dashboard) acceptDashboard(dashboard, at);
       for (const found of detailed) {
         const key = campaignKey(found);
@@ -12999,7 +13003,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.19': ["When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.","A claim that reached Twitch although its answer was lost now shows as claimed in Claim History.","When a campaign gives the same item for several rewards, each of them is earned. Before, the campaign was left once the first one was claimed.","Built on Core 3.19.3."],
+    '4.3.20': ["The progress card and the update card no longer cover Twitch's and Kick's own menus, such as the avatar menu. While such a menu is open over a card, that card is hidden.","When Twitch's answers about a campaign come in parts, a reward is no longer taken for claimed because another reward gives the same item.","Built on Core 3.19.3."],
+    '4.3.19': [],
     '4.3.18': [],
     '4.3.17': [],
     '4.3.16': [],
@@ -13051,6 +13056,8 @@ const ExtraPotionsCore = (() => {
   const TWITCH_SITE = Object.freeze({
     id: 'twitch', name: 'Twitch', twitchControls: true,
     chatToggle: TWITCH_CHAT_TOGGLE, keepClear: TWITCH_KEEP_CLEAR,
+    // Twitch's own menus while they are open: the avatar menu, notifications. Tooltips have a layer of their own.
+    menuLayer: '.tw-dialog-layer', menus: '.tw-dialog-layer [role="dialog"]>*',
     chatContent: '.stream-chat .chat-room__content', chatTitle: '.stream-chat .stream-chat-header', stripHeader: '.stream-chat-header',
     chatTargets: '.stream-chat,.stream-chat-header,.chat-room__content,button[aria-label="Previous leaderboard set"],button[aria-label="Expand Top Gifters Leaderboard"],[data-testid="leaderboard-top-three-entry"]',
     loginUrl: TWITCH_LOGIN_URL,
@@ -13082,6 +13089,7 @@ const ExtraPotionsCore = (() => {
     let productResetting = false;
     let ui = null;
     let railOpen = false;
+    let siteMenus = [];
     let lastPanelId = '';
     let lastSubmenuId = '';
     let clusterTop = 0;
@@ -13203,6 +13211,7 @@ const ExtraPotionsCore = (() => {
         /* 3.2.0 progress panel */
         .cluster{pointer-events:none!important}
         .cluster :is(#tdh-tools-dock,.update-notice,#tdh-drop-card,#tdh-settings-launcher){pointer-events:auto!important}
+        .cluster :is(#tdh-drop-card,.update-notice)[inert]{opacity:0!important;transition:none!important}
         .cluster .progress-stack{height:auto;min-height:48px;pointer-events:none!important}
         .cluster .badge-row{position:fixed!important;min-height:112px!important;height:auto!important;justify-content:flex-end!important;align-items:center!important;pointer-events:none!important}
         .cluster[data-launcher-anchor="top"] #tdh-settings-launcher{align-self:flex-start!important}
@@ -14134,10 +14143,23 @@ const ExtraPotionsCore = (() => {
       chromeResizeObserver.observe(shadow.querySelector(".badge-row"));
       chromeResizeObserver.observe(shadow.getElementById("tdh-drop-card"));
       const chatTargets=site.chatTargets;
+      // A site fills its menu, moves it into place and fades it after its layer was added to the page.
+      const siteMenuObserver = new MutationObserver(stepBackFromSiteMenu);
+      const watchMenuLayers = nodes => {
+        const layers = nodes.filter(node => node.nodeType === 1).flatMap(node => [...(node.matches(site.menuLayer) ? [node] : []), ...node.querySelectorAll(site.menuLayer)]);
+        for (const layer of layers) {
+          siteMenuObserver.observe(layer, {attributes:true, childList:true, subtree:true});
+          for (const type of ['animationend', 'transitionend']) layer.addEventListener(type, stepBackFromSiteMenu);
+        }
+        return layers.length > 0;
+      };
+      watchMenuLayers([document.documentElement]);
       const chatObserver = new MutationObserver(records => {
-        if (!host.isConnected) { restoreChatProgressSlot(); ui.chatResizeObserver?.disconnect(); chatObserver.disconnect(); removeEventListener('pagehide',restoreChatProgressSlot); return; }
+        if (watchMenuLayers(records.flatMap(record => [...record.addedNodes])) || siteMenus.some(menu => !menu.isConnected)) stepBackFromSiteMenu();
+        // Core puts the host back when the page takes it out, so this goes on.
+        if (!host.isConnected) { restoreChatProgressSlot(); return; }
         if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
-          node.nodeType === 1 && (node === ui.chatProgressSlot?.node || node.contains(ui.chatProgressSlot?.node) ||
+          node.nodeType === 1 && (node === host || node === ui.chatProgressSlot?.node || node.contains(ui.chatProgressSlot?.node) ||
             node.matches(chatTargets) || node.querySelector(chatTargets))))) requestAnimationFrame(layoutChrome);
       });
       chatObserver.observe(document.documentElement, {childList:true, subtree:true});
@@ -14436,6 +14458,25 @@ const ExtraPotionsCore = (() => {
       ui.cluster.style.zIndex = railOpen ? "2147483647" : "2147483600";
 
       positionMenuUpdateNotice();
+      stepBackFromSiteMenu();
+    }
+
+    // A menu the site keeps in the page while it is closed does not count. One that is only starting to fade in does.
+    function siteMenuShows(menu) {
+      const fading = ({ playState, effect }) => playState === 'running' && effect?.target?.contains(menu) && effect.getComputedTiming().iterations < Infinity;
+      return !menu.checkVisibility || menu.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) || document.getAnimations().some(fading);
+    }
+
+    // Dropper is in the browser's top layer, above everything on the page. While one of the site's own menus is open
+    // over the progress card or the update card, that card steps back. With Dropper's own menu open both stay.
+    function stepBackFromSiteMenu() {
+      if (!ui?.cluster?.isConnected) return;
+      siteMenus = railOpen ? [] : [...document.querySelectorAll(site.menus)];
+      const boxes = siteMenus.filter(siteMenuShows).map(menu => menu.getBoundingClientRect());
+      for (const id of ['tdh-drop-card', 'tdh-update-notice']) {
+        const card = ui.shadow.getElementById(id), box = card.getBoundingClientRect();
+        card.toggleAttribute('inert', boxes.some(menu => Math.min(menu.right, box.right) > Math.max(menu.left, box.left) && Math.min(menu.bottom, box.bottom) > Math.max(menu.top, box.top)));
+      }
     }
 
     // Progress cabinet: the open menu hangs from the card's edge at the card's width. Below the card when the card is
@@ -15761,7 +15802,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.19';
+  const APP_VERSION = '4.3.20';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;
@@ -16087,6 +16128,7 @@ const ExtraPotionsCore = (() => {
     id: 'kick', name: 'Kick', twitchControls: false,
     chatToggle: `${KICK_CHAT_HEADER} > div:first-child > button`,
     keepClear: `${KICK_CHAT_HEADER} > div:first-child > button,#injected-channel-player [class*="controls"],nav:has(input[data-testid="search"])`,
+    menuLayer: '[data-radix-popper-content-wrapper]', menus: '[data-radix-popper-content-wrapper]>:is([role="dialog"],[role="menu"],[role="listbox"])',
     chatContent: '#channel-chatroom', chatTitle: KICK_CHAT_HEADER, stripHeader: KICK_CHAT_HEADER,
     chatTargets: '#channel-chatroom,#channel-chatroom > .contents',
     loginUrl: 'https://kick.com/login',
