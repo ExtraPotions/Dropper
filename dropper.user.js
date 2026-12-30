@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Dropper for Twitch
 // @namespace    twitch-drops-helper
-// @version      4.3.18
+// @version      4.3.19
 // @description  A browser-only Twitch companion for the streams you choose to watch: track credited reward progress, manage campaigns, and collect earned rewards.
 // @icon         https://raw.githubusercontent.com/ExtraPotions/Dropper/main/assets/dropper-launcher.svg
 // @homepageURL  https://github.com/ExtraPotions/Dropper
@@ -29,7 +29,7 @@
 // @connect      gql.twitch.tv
 // @connect      api.github.com
 // ==/UserScript==
-// Dropper notes: ["When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.","Built on Core 3.19.3."]
+// Dropper notes: ["When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.","A claim that reached Twitch although its answer was lost now shows as claimed in Claim History.","When a campaign gives the same item for several rewards, each of them is earned. Before, the campaign was left once the first one was claimed.","Built on Core 3.19.3."]
 
 
 // Dropper Manager Metadata
@@ -6677,8 +6677,9 @@ const ExtraPotionsCore = (() => {
         const refused = record?.outcome === 'blocked' && record.evidence === 'integrity' && record.attempts < 3;
         // A press of Twitch's own Claim button (key ending ":page") that went unconfirmed: pressed again, within three.
         const pressed = String(record?.key || '').endsWith(':page') && record.outcome === 'unconfirmed' && record.attempts < 3;
-        // A request that never got an answer, because the page was left or the network failed: sent again, within three.
-        const lost = record?.outcome === 'unconfirmed' && ['timeout', 'network'].includes(record.evidence) && record.attempts < 3;
+        // A request that never got an answer, because the page was left or the network failed, or whose answer was not
+        // used (another account by then; up to 4.3.18 also another campaign): sent again, within three.
+        const lost = (record?.outcome === 'discarded' || (record?.outcome === 'unconfirmed' && ['timeout', 'network'].includes(record.evidence))) && record.attempts < 3;
         // Three quick tries without an answer are an outage, not a refusal: one more try each time it is asked for.
         const outage = record?.outcome === 'retryable' && record.evidence === 'network' && record.attempts >= 3;
         if (!answered && !refused && !pressed && !lost && !outage) return null;
@@ -7047,6 +7048,9 @@ const ExtraPotionsCore = (() => {
   const EXCLUDED_CAMPAIGN_NAMES = new Set(['first partners collection']);
 
   const campaignDrops = campaign => campaign?.timeBasedDrops || campaign?.drops || [];
+  const listOf = value => Array.isArray(value) ? value : [];
+  // The IDs of all items a Drop or a reward group gives.
+  const itemIds = giver => [...new Set([...listOf(giver?.benefitEdges).map(edge => edge?.benefit?.id), ...listOf(giver?.rewards).map(reward => reward?.id)].map(cleanText).filter(Boolean))];
   const campaignGame = item => !item || typeof item !== 'object' ? '' : typeof item.game === 'string' ? cleanText(item.game) : cleanText(item.game?.displayName || item.game?.name || '');
   const isPageCampaignKey = key => /^page:/i.test(cleanText(key));
 
@@ -10915,13 +10919,14 @@ const ExtraPotionsCore = (() => {
     }
 
     function reconcileClaimHistory(campaigns) {
-      const ledger = claimLedger();
+      const ledger = claimLedger(), { claimedGroups } = nativeRewardClaimEvidence();
       for (const record of ledger.snapshot()) {
         if (record.kind !== 'drop' || !record.rewardId) continue;
         const campaign = (campaigns || []).find(item => String(item.id || '').toLowerCase() === record.campaignId.toLowerCase());
         const drop = (campaign?.timeBasedDrops || campaign?.drops || []).find(item => String(item.id || '') === record.rewardId);
         if (['pending', 'unconfirmed', 'retryable', 'blocked'].includes(record.outcome)) {
-          if (drop?.self?.isClaimed === true) { recordClaimOutcome(ledger, record, 'confirmed', 'inventory'); continue; }
+          // A claim that went through takes the reward off the inventory; Twitch's list of earned rewards has it then.
+          if (drop ? drop.self?.isClaimed === true : claimedGroups.has(`${record.campaignId.toLowerCase()}:${record.rewardId}`)) { recordClaimOutcome(ledger, record, 'confirmed', 'inventory'); continue; }
           if (record.outcome === 'pending' || (record.outcome === 'blocked' && record.evidence !== 'integrity')) continue;
         }
         // A claim that is over for this reward, while Twitch's inventory still lists it as earned and not claimed.
@@ -11265,7 +11270,8 @@ const ExtraPotionsCore = (() => {
           logActivity('claim-attempt', 'Claim sent', { rewardId: attempt.rewardId, evidence: 'request' });
           try {
             const result = await gql([{ op: "claimDrop", variables: { input: { dropInstanceID: instanceID } } }]);
-            if (!claimContextIsCurrent(context)) { ledger.settle(key, attempt.attemptId, 'discarded', 'context-change'); return false; }
+            // The answer counts wherever the tab is by now: the controller moves on while Twitch is slow. Not for another account.
+            if (context.account !== storageAccountLogin()) { ledger.settle(key, attempt.attemptId, 'discarded', 'context-change'); return false; }
             const outcome = DropperActiveViewing.claimResponse(result[0]);
             recordClaimOutcome(ledger, attempt, outcome.outcome, outcome.evidence);
             // Twitch's reason for a refused claim, for the activity log and diagnostics.
@@ -11278,7 +11284,7 @@ const ExtraPotionsCore = (() => {
             queueGqlPollSoon('claim-confirmation', 1500);
             return outcome.outcome === 'confirmed' || outcome.outcome === 'already-claimed';
           } catch (error) {
-            if (!claimContextIsCurrent(context)) { ledger.settle(key, attempt.attemptId, 'discarded', 'context-change'); return false; }
+            if (context.account !== storageAccountLogin()) { ledger.settle(key, attempt.attemptId, 'discarded', 'context-change'); return false; }
             const outcome = DropperActiveViewing.claimFailure(error);
             recordClaimOutcome(ledger, attempt, outcome.outcome, outcome.evidence);
             if (outcome.evidence === 'integrity') {
@@ -11410,6 +11416,8 @@ const ExtraPotionsCore = (() => {
       const saved = readSession(storageKey, { claims: [], groups: [] });
       const claims = new Set(Array.isArray(saved?.claims) ? saved.claims : []);
       const groups = new Map((Array.isArray(saved?.groups) ? saved.groups : []).map(group => [group.key, group]));
+      // Which rewards of a campaign give an item, gathered from every reply: `campaign:item` to reward IDs.
+      const givers = new Map(Array.isArray(saved?.givers) ? saved.givers : []);
       let changed = false;
       for (const edge of Array.isArray(inventory?.earnedDropRewards?.edges) ? inventory.earnedDropRewards.edges : []) {
         const reward = edge?.node;
@@ -11422,7 +11430,13 @@ const ExtraPotionsCore = (() => {
       for (const campaign of campaigns || []) {
         const campaignId = cleanText(campaign?.id).toLowerCase();
         if (!campaignId) continue;
-        for (const group of Array.isArray(campaign.rewardGroups) ? campaign.rewardGroups : []) {
+        for (const giver of [...listOf(campaign.rewardGroups), ...listOf(campaignDrops(campaign)), ...listOf(campaign.eventBasedDrops)]) {
+          for (const item of itemIds(giver)) {
+            const key = campaignId + ':' + item, known = givers.get(key) || [], id = cleanText(giver.id);
+            if (!known.includes(id)) { givers.set(key, [...known, id]); changed = true; }
+          }
+        }
+        for (const group of listOf(campaign.rewardGroups)) {
           const id = cleanText(group?.id);
           if (!id) continue;
           const key = campaignId + ':' + id;
@@ -11440,11 +11454,16 @@ const ExtraPotionsCore = (() => {
           if (JSON.stringify(groups.get(key)) !== JSON.stringify(record)) { groups.set(key, record); changed = true; }
         }
       }
-      const state = { claims: [...claims].slice(-2000), groups: [...groups.values()].slice(-2000) };
+      const state = { claims: [...claims].slice(-2000), groups: [...groups.values()].slice(-2000), givers: [...givers].slice(-2000) };
       if (changed) writeSession(storageKey, state);
       const retainedClaims = new Set(state.claims);
+      // Twitch's list of earned rewards names the item, not the reward. It proves a reward claimed when all its items were
+      // claimed and one of them comes from this reward alone, as far as Twitch's replies have said. (Groups kept from before
+      // `givers` count against each other, but prove nothing until a reply names their items again.)
+      const alone = (group, id) => givers.get(group.campaignId + ':' + id)?.length === 1 &&
+        !state.groups.some(other => other.campaignId === group.campaignId && other.id !== group.id && other.rewardIds.includes(id));
       const claimedGroups = new Set(state.groups.filter(group => group.claimableOnce && group.rewardIds.length &&
-        group.rewardIds.every(id => retainedClaims.has(group.campaignId + ':' + id))).map(group => group.key));
+        group.rewardIds.every(id => retainedClaims.has(group.campaignId + ':' + id)) && group.rewardIds.some(id => alone(group, id))).map(group => group.key));
       return { ...state, claimedGroups };
     }
 
@@ -11689,7 +11708,7 @@ const ExtraPotionsCore = (() => {
     function detourCancel(why = 'return-held', now = Date.now()) { const saved = detourState(); if (saved.active) endDetour(saved, now, why); }
 
     // A finished reward that is the controller's target, claimed once its watch time is complete. The caller waits
-    // for it before the controller moves on, or the claim would see its context change and give up.
+    // for it, so a claim Twitch answers at once is settled before the controller moves on.
     async function heartbeat() {
       currentSettings = readSettings();
       const drop = currentDrop();
@@ -11828,8 +11847,6 @@ const ExtraPotionsCore = (() => {
   const rewardWatchGroup = group => Number(group?.unlockRequirements?.minuteWatchedGoal) > 0 && !(Number(group?.unlockRequirements?.subsGoal) > 0);
   const rewardCampaignWanted = (campaign, at) => Boolean(campaign?.id && rewardWord(campaign) && (rewardGame(campaign) || !/participating categories/i.test(cleanText(campaign.summary)))
     && (!parseTime(campaign.endsAt) || parseTime(campaign.endsAt) > at) && (campaign.rewardGroups || []).some(rewardWatchGroup));
-  // The IDs of all items a Drop or a reward campaign's group gives.
-  const itemIds = giver => [...new Set([...(giver?.benefitEdges || []).map(edge => edge?.benefit?.id), ...(giver?.rewards || []).map(reward => reward?.id)].map(cleanText).filter(Boolean))];
   // One reward campaign in the shape of a Drops campaign. A reward that repeats (one hour a day, six times) becomes
   // one reward per repeat: the granted ones read claimed, and the next one opens when today's window ends.
   function rewardCampaignRow(campaign, game, groups, at, channels = [], onlyOn = '') {
@@ -11915,13 +11932,17 @@ const ExtraPotionsCore = (() => {
         .filter(campaign => !campaignIsExcluded(campaign) && isOpen(campaign, at));
     }
 
+    // What Twitch's lists say, before pool() draws its conclusions. Details are kept merged with this: a reward that
+    // only looked claimed until they named another one with the same item is open again then.
+    function merged(at) {
+      return mergeCampaigns(mergeCampaigns(campaigns.catalog(), [...details.values()], available.filter(row => watchDrops(row).length), rewardRows(at)), inventory, mergeCampaigns(campaignsFromMemory(at), campaignsPage?.rows() || []));
+    }
     // The campaign pool: catalog, details, live inventory progress, remembered open campaigns and the open All
     // campaigns page's rows while the viewer has it open, page shells
     // dropped for real campaigns, inventory-claimed rewards marked, and the selected reward's progress
     // reconciled with a matching session counter.
     function pool(at = now()) {
-      const merged = mergeCampaigns(mergeCampaigns(campaigns.catalog(), [...details.values()], available.filter(row => watchDrops(row).length), rewardRows(at)), inventory, mergeCampaigns(campaignsFromMemory(at), campaignsPage?.rows() || []));
-      const routable = suppressPageShells(fillUnstarted(overlayEarned(collapseRepeats(merged, progressGroups()))), campaign => isOpen(campaign, at));
+      const routable = suppressPageShells(fillUnstarted(overlayEarned(collapseRepeats(merged(at), progressGroups()))), campaign => isOpen(campaign, at));
       const claimed = claims ? claims.overlayClaimed(routable) : routable;
       return overlaySession(claimed, at);
     }
@@ -12160,7 +12181,8 @@ const ExtraPotionsCore = (() => {
         earnedItems = new Map();
         for (const { key, item, status } of nodes) if (key && item) earnedItems.set(key, [...(earnedItems.get(key) || []), { item, status }]);
       }
-      claims?.nativeEvidence(row?.data?.currentUser?.inventory, result.campaigns);
+      // With the rewards other replies named: an item two of them give proves neither claimed.
+      claims?.nativeEvidence(row?.data?.currentUser?.inventory, mergeCampaigns(campaigns.catalog(), [...details.values()], result.campaigns));
       inProgressKeys = new Set(result.campaigns.map(campaignKey).filter(Boolean));
       rawInventory = result.campaigns; rawInventoryAt = at;
       inventory = result.campaigns.filter(campaign => {
@@ -12249,7 +12271,7 @@ const ExtraPotionsCore = (() => {
       if (!sameContext(asked)) { log('campaign-details', 'Late reward details ignored', { campaignKey: key }); return false; }
       if (!detailed || !Array.isArray(dropsOf(detailed))) return skip('Twitch sent no details', { errorCount });
       const found = dropsOf(detailed).length > 0;
-      if (found) details.set(key, compactCampaigns(mergeCampaigns([campaign], [detailed]))[0]);
+      if (found) details.set(key, compactCampaigns(mergeCampaigns(merged(at).filter(item => campaignKey(item) === key), [detailed]))[0]);
       if (!found || !watchDrops(detailed).length) detailsMisses.set(key, at);
       log('campaign-details', found ? `Loaded reward details for ${campaign.name || key}` : `No reward details returned for ${campaign.name || key}`, { campaignKey: key });
       return found;
@@ -12423,8 +12445,8 @@ const ExtraPotionsCore = (() => {
       if (inventoryRow) acceptInventory(inventoryRow, at);
       if (dashboard) acceptDashboard(dashboard, at);
       for (const found of detailed) {
-        const key = campaignKey(found), known = pool(at).find(item => campaignKey(item) === key);
-        if (key && dropsOf(found).length) details.set(key, compactCampaigns(mergeCampaigns(known ? [known] : [], [found]))[0]);
+        const key = campaignKey(found);
+        if (key && dropsOf(found).length) details.set(key, compactCampaigns(mergeCampaigns(merged(at).filter(item => campaignKey(item) === key), [found]))[0]);
       }
       const channel = page.login();
       if (channel && (sessionRow || channelCampaigns || streamInfoSeen)) {
@@ -12977,7 +12999,8 @@ const ExtraPotionsCore = (() => {
   const QUIET_RELEASES = Object.freeze(['3.4.43', '3.4.30', '3.4.27', '3.4.26']);
   // Every release, for the quiet-upgrade check. The build fills this version's notes from CHANGELOG.md.
   const RELEASE_NOTES = {
-    '4.3.18': ["When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.","Built on Core 3.19.3."],
+    '4.3.19': ["When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.","A claim that reached Twitch although its answer was lost now shows as claimed in Claim History.","When a campaign gives the same item for several rewards, each of them is earned. Before, the campaign was left once the first one was claimed.","Built on Core 3.19.3."],
+    '4.3.18': [],
     '4.3.17': [],
     '4.3.16': [],
     '4.3.15': [],
@@ -15738,7 +15761,7 @@ const ExtraPotionsCore = (() => {
   // Wiring and startup: the only file that reads browser globals. It builds every module from the real storages,
   // the userscript manager's functions and the page, then runs the heartbeat. Page reading, tabs, the data layer
   // and the menu are wired here as their modules land (milestone 3).
-  const APP_VERSION = '4.3.18';
+  const APP_VERSION = '4.3.19';
   const HEARTBEAT_MS = 5000;
   const ACTIVITY_LOG_LIMIT = 40;
   const SECRET_META = /token|cookie|auth|password|integrity|secret/i;

@@ -1,3 +1,10 @@
+## 4.3.19 — 2026-12-29
+
+- When Twitch does not answer the claim of a finished reward, the claim is sent again, also when the next campaign is already being earned. Before, it was dropped in that case and the reward stayed unclaimed.
+- A claim that reached Twitch although its answer was lost now shows as claimed in Claim History.
+- When a campaign gives the same item for several rewards, each of them is earned. Before, the campaign was left once the first one was claimed.
+- Built on Core 3.19.3.
+
 ## 4.3.18 — 2026-12-28
 
 - When a reward is finished, the next reward of the same campaign is earned on the stream that is already open. Before, that stream was left after every reward to look for one again, so nothing was earned when Twitch's pages did not load just then.
