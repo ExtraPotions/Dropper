@@ -1,3 +1,10 @@
+## 5.0.0 — 2026-12-30
+
+- The card and the menu are one now, cut from the metal of Dropper's icon. The menu unfolds from the card, news appears in it, and the drop fills up with your reward.
+- Sync keeps your game order, ignored games, claims and channel lists the same on all your devices, through a small service of your own or a file. One device earns at a time. Off until you set it up under System.
+- Kick has the same menu and switches as Twitch. A Reset on one of them clears both.
+- Current Stream is gone; its lock is now Stream Lock in Settings. Your records move into your script manager a week after the update; going back to 4.x after that would lose them.
+
 ## 4.3.21 — 2026-12-30
 
 - Show Chat on the progress card brings a hidden chat back, on Twitch and Kick. While the chat is hidden, the card is one line beside the site's own chat button. Before, it could jump to the other side of the window.
